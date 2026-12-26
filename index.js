@@ -1026,34 +1026,42 @@ let tradeIdCounter = 0;
 const wordGames = new Map();
 const tdkCache = new Map();
 
+// TDK'dan derlenmiş kelime listesi. Kelimelerin çoğu buradan, ağa çıkmadan doğrulanır.
+let turkishWords = new Set();
+try {
+  turkishWords = new Set(fs.readFileSync(require('path').join(__dirname, 'turkish-words.txt'), 'utf8').split('\n').filter(Boolean));
+  console.log(`[KELIME] ${turkishWords.size} kelime yüklendi`);
+} catch (e) {
+  console.log(`[KELIME] liste okunamadı: ${e.message}`);
+}
+
+let tdkDownUntil = 0;
+
+async function askTdk(endpoint, word) {
+  const r = await fetchWithTimeout(`https://sozluk.gov.tr/${endpoint}?ara=${encodeURIComponent(word)}`, {}, 3000);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const data = await r.json();
+  return Array.isArray(data) && data.length > 0;
+}
+
 async function isTurkishWord(word) {
   const key = turkishLower(word);
+  if (turkishWords.has(key)) return true;
   if (tdkCache.has(key)) return tdkCache.get(key);
-  try {
-    const r = await fetchWithTimeout(
-      `https://sozluk.gov.tr/gts?ara=${encodeURIComponent(word)}`,
-      {},
-      5000
-    );
-    if (!r.ok) { tdkCache.set(key, true); return true; }
-    const data = await r.json();
-    if (Array.isArray(data) && data.length > 0) {
-      tdkCache.set(key, true);
-      return true;
+
+  // Listede yoksa canlı TDK'ya sor. TDK'ya ulaşılamazsa kelime KABUL EDİLMEZ
+  // (eskiden ediliyordu, "hlkasndmlakasmd" bile geçiyordu).
+  if (Date.now() >= tdkDownUntil) {
+    try {
+      const valid = await askTdk('gts', key) || await askTdk('yazim', key);
+      tdkCache.set(key, valid);
+      return valid;
+    } catch (e) {
+      console.log(`[KELIME] TDK'ya ulaşılamadı, 10 dk yalnızca liste kullanılacak: ${e.message}`);
+      tdkDownUntil = Date.now() + 10 * 60 * 1000;
     }
-    const r2 = await fetchWithTimeout(
-      `https://sozluk.gov.tr/yazim?ara=${encodeURIComponent(word)}`,
-      {},
-      5000
-    );
-    if (!r2.ok) { tdkCache.set(key, true); return true; }
-    const data2 = await r2.json();
-    const valid = Array.isArray(data2) && data2.length > 0;
-    tdkCache.set(key, valid);
-    return valid;
-  } catch {
-    return true;
   }
+  return turkishWords.size === 0;   // liste de yoksa oyunu kilitleme
 }
 
 function getStartWord() {
@@ -1061,6 +1069,7 @@ function getStartWord() {
   if (wordPool.length > 0) {
     for (let i = 0; i < 100; i++) {
       const w = wordPool[Math.floor(Math.random() * wordPool.length)].toLowerCase();
+      if (turkishWords.size && !turkishWords.has(w)) continue;   // sohbetteki isimlerle başlama
       if (w.length >= 4 && /^[a-zğüşıöç]+$/.test(w) && w[w.length - 1] !== "ğ") return w;
     }
   }
@@ -2577,7 +2586,7 @@ client.on("messageCreate", async (message) => {
         const valid = await isTurkishWord(word);
         if (!valid) {
           await message.react("❌");
-          await message.reply(`**${word}** TDK'da bulunamadı!`);
+          await message.reply(`**${word}** sözlükte bulunamadı!`);
         } else {
           game.usedWords.add(word);
           game.lastWord = word;

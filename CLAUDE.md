@@ -69,6 +69,9 @@ doğrudan `redisSet` çağırmak yerine bu yardımcıları kullan.
   bu yüzden bozulmamalı. `community.akamai.steamstatic.com` erişimi gerekir.
   `CASES` ve bu JSON, ByMykel/CSGO-API `crates.json` verisinden üretildi;
   yeni kasa eklerken isimleri oradan al, elle uydurma.
+- **Kelime oyunu**: kelimeler önce `turkish-words.txt` (TDK'dan derlenmiş,
+  ~61 bin, düzeltme işareti kaldırılmış) içinde aranır, yoksa canlı TDK'ya
+  sorulur. TDK'ya ulaşılamazsa kelime reddedilir; hata durumunda kabul etme.
 - **Ekonomi yok**: coin, bahis ve blackjack kaldırıldı. Yeni özellik
   eklerken coin varsayma.
 - **Müzik**: yt-dlp → play-dl → SoundCloud sırasıyla fallback'li.
