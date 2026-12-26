@@ -503,8 +503,9 @@ async function generateWheelGif(options, winnerIdx) {
 const CASE_CARD_W = 118;
 const CASE_CARD_GAP = 8;
 const CASE_SLOT = CASE_CARD_W + CASE_CARD_GAP;
-const CASE_WIN_INDEX = 36;   // kazanan itemin şeritteki yeri
-const CASE_REEL_LEN = 42;
+const CASE_SPIN_MS = 8000;    // şeridin dönme süresi
+const CASE_WIN_INDEX = 48;   // kazanan itemin şeritteki yeri
+const CASE_REEL_LEN = 54;
 
 // Şerit için rastgele dolgu itemleri üret (kazanan hariç hepsi dekoratif)
 function buildCaseReel(caseData, wonLabel, wonRarity) {
@@ -716,7 +717,6 @@ async function generateCaseGif(caseData, wonLabel, wonRarity) {
   const reel = buildCaseReel(caseData, wonLabel, wonRarity);
 
   const encoder = new GIFEncoder(W, H, 'neuquant', false);
-  encoder.setQuality(6);
   encoder.setRepeat(-1);
   encoder.start();
 
@@ -728,22 +728,26 @@ async function generateCaseGif(caseData, wonLabel, wonRarity) {
   const jitter = (Math.random() - 0.5) * (CASE_CARD_W * 0.5);
   const target = CASE_WIN_INDEX * CASE_SLOT + jitter;
 
-  const FRAMES = 52;
-  for (let f = 0; f <= FRAMES; f++) {
-    const t = f / FRAMES;
-    const eased = 1 - Math.pow(1 - t, 4);   // hızlı başla, yavaş bitir
-    const scrollX = target * eased;
-    const settled = f >= FRAMES - 6;
+  // Konum geçen süreye göre hesaplanır; kare aralığı uzasa da hız zıplamaz.
+  // Şerit yavaşladıkça daha seyrek kare yeterli, GIF boyutu küçük kalır.
+  let frame = 0;
+  for (let ms = 0; ;) {
+    const t = Math.min(1, ms / CASE_SPIN_MS);
+    const done = t === 1;
+    const eased = 1 - Math.pow(1 - t, 3);   // hızlı başla, yavaş bitir
+    const delay = done ? 3000 : t < 0.6 ? 50 : t < 0.85 ? 70 : 100;
 
-    let delay;
-    if (t < 0.55)      delay = 35;
-    else if (t < 0.8)  delay = 35 + Math.round(120 * ((t - 0.55) / 0.25));
-    else               delay = 155 + Math.round(180 * ((t - 0.8) / 0.2));
-    if (f === FRAMES)  delay = 3000;
-
+    // Palet öğrenme sürenin çoğunu yiyor: şerit kayarken az örnekle ve iki karede
+    // bir öğren, duran karede tam kalite. (gif-encoder-2'de setQuality etkisiz,
+    // kullanılan alan sample.)
+    encoder.sample = done ? 10 : 30;
+    encoder.reuseTab = !done && frame++ % 2 === 1;
     encoder.setDelay(delay);
-    drawCaseFrame(ctx, reel, scrollX, W, H, settled);
+    drawCaseFrame(ctx, reel, target * eased, W, H, done);
     encoder.addFrame(ctx);
+    if (done) break;
+    ms += delay;
+    await new Promise(setImmediate);        // üretim sürerken bot (ve müzik) donmasın
   }
 
   encoder.finish();
