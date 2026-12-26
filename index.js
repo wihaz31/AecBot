@@ -766,8 +766,8 @@ function saveInventory() {
 const RARITY_INFO = {
   consumer:   { label: "Consumer Grade",   color: "⬜", hex: "#b0c3d9" },
   industrial: { label: "Industrial Grade", color: "🟦", hex: "#5e98d9" },
-  milspec:    { label: "Mil-Spec",          color: "🟪", hex: "#8847ff" },
-  restricted: { label: "Restricted",        color: "🔵", hex: "#4b69ff" },
+  milspec:    { label: "Mil-Spec",          color: "🔵", hex: "#4b69ff" },
+  restricted: { label: "Restricted",        color: "🟪", hex: "#8847ff" },
   classified: { label: "Classified",        color: "🩷", hex: "#d32ce6" },
   covert:     { label: "Covert",            color: "🔴", hex: "#eb4b4b" },
   knife:      { label: "★ Contraband",      color: "🟡", hex: "#ffd700" },
