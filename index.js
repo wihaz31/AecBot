@@ -1930,7 +1930,7 @@ client.on('interactionCreate', async (interaction) => {
   // === CS2 ===
   if (cmd === 'kasalar') {
     const lines = Object.entries(CASES).map(([key, c]) => `**${c.name}** — \`/kasa ${key}\``);
-    await interaction.reply(`**CS2 Kasaları** (hepsi bedava, sınırsız aç):\n${lines.join('\n')}\n\nNadirlik: ⬜ %79.9 | 🟦 %16.0 | 🟪 %3.2 | 🔵 %0.64 | 🩷 %0.26 | 🔴 %0.064 | 🟡 %0.026`);
+    await interaction.reply(`**CS2 Kasaları:**\n${lines.join('\n')}`);
     return;
   }
 
