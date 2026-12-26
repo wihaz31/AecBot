@@ -508,23 +508,21 @@ const CASE_REEL_LEN = 42;
 
 // Şerit için rastgele dolgu itemleri üret (kazanan hariç hepsi dekoratif)
 function buildCaseReel(caseData, wonLabel, wonRarity) {
-  const pool = [];
-  for (const [rarity, skins] of Object.entries(caseData.skins)) {
-    // yaygın nadirlikler şeritte daha sık görünsün
-    const reps = rarity === 'consumer' ? 4 : rarity === 'industrial' ? 3 : rarity === 'milspec' ? 2 : 1;
-    for (let i = 0; i < reps; i++) for (const s of skins) pool.push({ label: s, rarity });
-  }
+  // Gerçek oranların karekökü: nadirler ara sıra görünsün ama şeridi doldurmasın
+  const weights = Object.fromEntries(
+    Object.entries(caseWeights(caseData)).map(([r, w]) => [r, Math.sqrt(w)]));
   const reel = [];
   for (let i = 0; i < CASE_REEL_LEN; i++) {
-    const p = pool[Math.floor(Math.random() * pool.length)];
-    reel.push({ label: p.label, rarity: p.rarity });
+    const rarity = pickWeighted(weights);
+    const skins = caseData.skins[rarity];
+    reel.push({ label: skins[Math.floor(Math.random() * skins.length)], rarity });
   }
   reel[CASE_WIN_INDEX] = { label: wonLabel, rarity: wonRarity };
   return reel;
 }
 
 /* --- Skin görselleri ---------------------------------------------------
-   skin-images.json: skin adı → Steam CDN URL (194 skinin 173'ü kapsanıyor).
+   skin-images.json: skin adı → Steam CDN URL (kasalardaki tüm skinler).
    İlk kullanımda indirilir, küçültülüp diske yazılır; sonraki açılışlarda
    diskten okunur. Görsel yoksa kart yazıyla çizilir, akış bozulmaz.      */
 const SKIN_IMAGE_URLS = (() => {
@@ -775,25 +773,32 @@ const RARITY_INFO = {
   knife:      { label: "★ Contraband",      color: "🟡", hex: "#ffd700" },
 };
 
-const RARITY_WEIGHTS = [
-  { rarity: "consumer",   w: 7992 },
-  { rarity: "industrial", w: 1598 },
-  { rarity: "milspec",    w: 320  },
-  { rarity: "restricted", w: 64   },
-  { rarity: "classified", w: 26   },
-  { rarity: "covert",     w: 6    },
-  { rarity: "knife",      w: 2    },
-];
+// CS2 oranları: her kademe bir öncekinin ~1/5'i. Silah kasaları Mil-Spec'ten,
+// hatıra paketleri Consumer'dan başlar.
+const CASE_WEIGHTS     = { milspec: 7992, restricted: 1598, classified: 320, covert: 64, knife: 26 };
+const SOUVENIR_WEIGHTS = { consumer: 7992, industrial: 1598, milspec: 320, restricted: 64, classified: 13, covert: 3 };
 
-
-function rollRarity() {
-  const total = RARITY_WEIGHTS.reduce((s, x) => s + x.w, 0);
-  let r = Math.floor(Math.random() * total);
-  for (const { rarity, w } of RARITY_WEIGHTS) {
-    if (r < w) return rarity;
+function pickWeighted(weights) {
+  const entries = Object.entries(weights);
+  let r = Math.random() * entries.reduce((s, [, w]) => s + w, 0);
+  for (const [key, w] of entries) {
+    if (r < w) return key;
     r -= w;
   }
-  return "consumer";
+  return entries[0][0];
+}
+
+function caseWeights(caseData) {
+  return caseData.souvenir ? SOUVENIR_WEIGHTS : CASE_WEIGHTS;
+}
+
+function rollRarity(caseData) {
+  return pickWeighted(caseWeights(caseData));
+}
+
+// Hatıra paketlerinde ve eldivenlerde StatTrak yoktur
+function canBeStatTrak(caseData, skin) {
+  return !caseData.souvenir && !/^★ .*(Gloves|Hand Wraps)/.test(skin);
 }
 
 const CONDITIONS = [
@@ -818,85 +823,73 @@ const CASES = {
   "recoil": {
     name: "Recoil Case",
     skins: {
-      consumer:   ["MP9 | Rose Iron", "MAC-10 | Allure", "P250 | Vino Primo", "Nova | Toy Soldier", "Sawed-Off | Amber Fade"],
-      industrial: ["CZ75-Auto | Distressed", "UMP-45 | Roadblock", "Tec-9 | Decimator", "FAMAS | Meow 36", "MP5-SD | Desert Storm"],
-      milspec:    ["SSG 08 | Parallax", "Glock-18 | Winterized", "Desert Eagle | Trigger Discipline", "AK-47 | Ice Coaled", "M4A4 | 龍王 (Dragon King)", "Five-SeveN | Scrawl", "M4A1-S | Restless"],
-      restricted: ["Galil AR | Connexion", "AWP | Chromatic Aberration", "MP9 | Starlight Protector", "FAMAS | Meltdown", "USP-S | Ticket to Hell"],
-      classified: ["AK-47 | Head Shot", "M4A1-S | Emphorosaur-S", "Desert Eagle | Blue Ply", "M4A4 | Poly Mag"],
-      covert:     ["AK-47 | Baroque Purple", "M4A4 | Recoil"],
-      knife:      ["★ Bayonet", "★ Flip Knife", "★ Gut Knife", "★ Karambit", "★ M9 Bayonet", "★ Huntsman Knife", "★ Falchion Knife", "★ Shadow Daggers", "★ Bowie Knife", "★ Butterfly Knife", "★ Talon Knife", "★ Navaja Knife", "★ Stiletto Knife", "★ Ursus Knife", "★ Classic Knife", "★ Paracord Knife", "★ Survival Knife", "★ Nomad Knife", "★ Skeleton Knife"],
+      milspec:    ["FAMAS | Meow 36", "Galil AR | Destroyer", "M4A4 | Poly Mag", "MAC-10 | Monkeyflage", "Negev | Drop Me", "UMP-45 | Roadblock", "Glock-18 | Winterized"],
+      restricted: ["R8 Revolver | Crazy 8", "M249 | Downtown", "SG 553 | Dragon Tech", "P90 | Vent Rush", "Dual Berettas | Flora Carnivora"],
+      classified: ["AK-47 | Ice Coaled", "P250 | Visions", "Sawed-Off | Kiss♥Love"],
+      covert:     ["USP-S | Printstream", "AWP | Chromatic Aberration"],
+      knife:      ["★ Broken Fang Gloves | Yellow-banded", "★ Broken Fang Gloves | Unhinged", "★ Broken Fang Gloves | Needle Point", "★ Broken Fang Gloves | Jade", "★ Driver Gloves | Snow Leopard", "★ Driver Gloves | Black Tie", "★ Driver Gloves | Rezan the Red", "★ Driver Gloves | Queen Jaguar", "★ Hand Wraps | CAUTION!", "★ Hand Wraps | Giraffe", "★ Hand Wraps | Constrictor", "★ Hand Wraps | Desert Shamagh", "★ Moto Gloves | Blood Pressure", "★ Moto Gloves | Smoke Out", "★ Moto Gloves | Finish Line", "★ Moto Gloves | 3rd Commando Company", "★ Specialist Gloves | Field Agent", "★ Specialist Gloves | Tiger Strike", "★ Specialist Gloves | Lt. Commander", "★ Specialist Gloves | Marble Fade", "★ Sport Gloves | Slingshot", "★ Sport Gloves | Scarlet Shamagh", "★ Sport Gloves | Nocts", "★ Sport Gloves | Big Game"],
     },
   },
   "revolution": {
     name: "Revolution Case",
     skins: {
-      consumer:   ["MAC-10 | Whitefish", "UMP-45 | Wild Child", "P250 | Vanguard", "Sawed-Off | Spirit Board", "P90 | Maze Solver"],
-      industrial: ["MP9 | Featherweight", "Nova | Windblown", "Tec-9 | Rebel", "XM1014 | Iridescent", "MP5-SD | Liquidation"],
-      milspec:    ["Five-SeveN | Hybrid", "M249 | Downtown", "AUG | Momentum", "MP7 | Abyssal Apparition", "MAC-10 | Light Box", "P90 | Neoqueen", "SSG 08 | Skull Cracker"],
-      restricted: ["Glock-18 | Umbral Rabbit", "FAMAS | Eye of Athena", "M4A4 | Etch Lord", "AK-47 | Inheritance", "Desert Eagle | Printstream"],
-      classified: ["M4A1-S | Blackwater", "MP9 | Hydra"],
-      covert:     ["AK-47 | Head Shot", "M4A4 | Temukau"],
-      knife:      ["★ Bayonet", "★ Flip Knife", "★ Gut Knife", "★ Karambit", "★ M9 Bayonet", "★ Huntsman Knife", "★ Falchion Knife", "★ Shadow Daggers", "★ Bowie Knife", "★ Butterfly Knife", "★ Talon Knife", "★ Navaja Knife", "★ Stiletto Knife", "★ Ursus Knife", "★ Classic Knife", "★ Paracord Knife", "★ Survival Knife", "★ Nomad Knife", "★ Skeleton Knife"],
+      milspec:    ["MAG-7 | Insomnia", "MP9 | Featherweight", "SCAR-20 | Fragments", "P250 | Re.built", "MP5-SD | Liquidation", "SG 553 | Cyberforce", "Tec-9 | Rebel"],
+      restricted: ["M4A1-S | Emphorosaur-S", "Glock-18 | Umbral Rabbit", "MAC-10 | Sakkaku", "R8 Revolver | Banana Cannon", "P90 | Neoqueen"],
+      classified: ["AWP | Duality", "UMP-45 | Wild Child", "P2000 | Wicked Sick"],
+      covert:     ["M4A4 | Temukau", "AK-47 | Head Shot"],
+      knife:      ["★ Driver Gloves | Imperial Plaid", "★ Driver Gloves | King Snake", "★ Driver Gloves | Racing Green", "★ Driver Gloves | Overtake", "★ Hand Wraps | Cobalt Skulls", "★ Hand Wraps | Overprint", "★ Hand Wraps | Arboreal", "★ Hand Wraps | Duct Tape", "★ Hydra Gloves | Case Hardened", "★ Hydra Gloves | Emerald", "★ Hydra Gloves | Rattler", "★ Hydra Gloves | Mangrove", "★ Moto Gloves | POW!", "★ Moto Gloves | Polygon", "★ Moto Gloves | Turtle", "★ Moto Gloves | Transport", "★ Specialist Gloves | Crimson Web", "★ Specialist Gloves | Mogul", "★ Specialist Gloves | Fade", "★ Specialist Gloves | Buckshot", "★ Sport Gloves | Vice", "★ Sport Gloves | Amphibious", "★ Sport Gloves | Omega", "★ Sport Gloves | Bronze Morph"],
     },
   },
   "kilowatt": {
     name: "Kilowatt Case",
     skins: {
-      consumer:   ["CZ75-Auto | Capacitor", "P2000 | Elevate", "MP9 | Bioleak", "Sawed-Off | Devourer", "MAC-10 | Graven"],
-      industrial: ["Tec-9 | Slag", "XM1014 | Zombie Offensive", "Nova | Dark Sigil", "UMP-45 | Primal Saber", "P90 | Vent Rush"],
-      milspec:    ["Glock-18 | Block-18", "AUG | Flux", "MP5-SD | Condition Zero", "M249 | Warbird", "FAMAS | Rapid Eye Movement", "Desert Eagle | Trigger Discipline", "SSG 08 | Dezastre"],
-      restricted: ["AWP | Chrome Cannon", "MP7 | Guerrilla", "M4A1-S | Jawbreaker", "AK-47 | Leet Museo", "USP-S | Stainless"],
-      classified: ["M4A1-S | Mecha Industries", "AK-47 | Violet Murano"],
-      covert:     ["M4A4 | Etch Lord", "M4A1-S | Stratocat"],
-      knife:      ["★ Kukri Knife", "★ Bayonet", "★ Flip Knife", "★ Gut Knife", "★ Karambit", "★ M9 Bayonet", "★ Huntsman Knife", "★ Falchion Knife", "★ Shadow Daggers", "★ Bowie Knife", "★ Butterfly Knife", "★ Talon Knife", "★ Navaja Knife", "★ Stiletto Knife", "★ Ursus Knife", "★ Classic Knife", "★ Paracord Knife", "★ Survival Knife", "★ Nomad Knife", "★ Skeleton Knife"],
+      milspec:    ["Dual Berettas | Hideout", "MAC-10 | Light Box", "Nova | Dark Sigil", "SSG 08 | Dezastre", "Tec-9 | Slag", "UMP-45 | Motorized", "XM1014 | Irezumi"],
+      restricted: ["Glock-18 | Block-18", "M4A4 | Etch Lord", "Five-SeveN | Hybrid", "MP7 | Just Smile", "Sawed-Off | Analog Input"],
+      classified: ["M4A1-S | Black Lotus", "Zeus x27 | Olympus", "USP-S | Jawbreaker"],
+      covert:     ["AWP | Chrome Cannon", "AK-47 | Inheritance"],
+      knife:      ["★ Kukri Knife", "★ Kukri Knife | Fade", "★ Kukri Knife | Slaughter", "★ Kukri Knife | Blue Steel", "★ Kukri Knife | Stained", "★ Kukri Knife | Case Hardened", "★ Kukri Knife | Forest DDPAT", "★ Kukri Knife | Boreal Forest", "★ Kukri Knife | Crimson Web", "★ Kukri Knife | Scorched", "★ Kukri Knife | Safari Mesh", "★ Kukri Knife | Night Stripe", "★ Kukri Knife | Urban Masked"],
     },
   },
   "gamma2": {
     name: "Gamma 2 Case",
     skins: {
-      consumer:   ["PP-Bizon | Jungle Slipstream", "Dual Berettas | Cyanospatter", "MP9 | Avalanche", "Nova | Predator", "P250 | Wingshot"],
-      industrial: ["FAMAS | Djinn", "XM1014 | Entombed", "Tec-9 | Re-Entry", "MAC-10 | Heat", "MP9 | Featherweight"],
-      milspec:    ["M4A4 | Buzz Kill", "USP-S | Para Green", "SSG 08 | Ghost Crusader", "Glock-18 | Wasteland Rebel", "AK-47 | Neon Revolution", "M4A1-S | Flashback", "FAMAS | Valence"],
-      restricted: ["Desert Eagle | Oxide Blaze", "M4A4 | The Coalition", "AK-47 | Frontside Misty", "Galil AR | Stone Cold", "AWP | Phobos", "CZ75-Auto | Chalice"],
-      classified: ["AK-47 | Wasteland Rebel", "M4A1-S | Hyper Beast", "Dual Berettas | Retribution"],
-      covert:     ["AK-47 | Neon Rider", "M4A4 | Neo-Noir"],
-      knife:      ["★ Bayonet", "★ Flip Knife", "★ Gut Knife", "★ Karambit", "★ M9 Bayonet", "★ Huntsman Knife", "★ Falchion Knife", "★ Shadow Daggers", "★ Bowie Knife", "★ Butterfly Knife", "★ Talon Knife", "★ Navaja Knife", "★ Stiletto Knife", "★ Ursus Knife", "★ Classic Knife", "★ Paracord Knife", "★ Survival Knife", "★ Nomad Knife", "★ Skeleton Knife"],
+      milspec:    ["CZ75-Auto | Imprint", "Five-SeveN | Scumbria", "G3SG1 | Ventilator", "Negev | Dazzle", "P90 | Grim", "UMP-45 | Briefing", "XM1014 | Slipstream"],
+      restricted: ["Desert Eagle | Directive", "Glock-18 | Weasel", "MAG-7 | Petroglyph", "SCAR-20 | Powercore", "SG 553 | Triarch"],
+      classified: ["AUG | Syd Mead", "MP9 | Airlock", "Tec-9 | Fuel Injector"],
+      covert:     ["AK-47 | Neon Revolution", "FAMAS | Roll Cage"],
+      knife:      ["★ Bayonet | Gamma Doppler", "★ Bayonet | Lore", "★ Bayonet | Autotronic", "★ Bayonet | Black Laminate", "★ Bayonet | Freehand", "★ Bayonet | Bright Water", "★ Flip Knife | Gamma Doppler", "★ Flip Knife | Lore", "★ Flip Knife | Autotronic", "★ Flip Knife | Black Laminate", "★ Flip Knife | Freehand", "★ Flip Knife | Bright Water", "★ Gut Knife | Gamma Doppler", "★ Gut Knife | Lore", "★ Gut Knife | Autotronic", "★ Gut Knife | Black Laminate", "★ Gut Knife | Bright Water", "★ Gut Knife | Freehand", "★ Karambit | Gamma Doppler", "★ Karambit | Lore", "★ Karambit | Autotronic", "★ Karambit | Black Laminate", "★ Karambit | Freehand", "★ Karambit | Bright Water", "★ M9 Bayonet | Gamma Doppler", "★ M9 Bayonet | Lore", "★ M9 Bayonet | Autotronic", "★ M9 Bayonet | Black Laminate", "★ M9 Bayonet | Bright Water", "★ M9 Bayonet | Freehand"],
     },
   },
   "dreams": {
     name: "Dreams & Nightmares Case",
     skins: {
-      consumer:   ["Dual Berettas | Melondrama", "MP5-SD | Necro Jr.", "UMP-45 | Oscillator", "MAC-10 | Ensnared", "Nova | Bloomstick"],
-      industrial: ["P250 | Visions", "CZ75-Auto | Emerald Quartz", "Glock-18 | Night", "FAMAS | Doomkitty", "Tec-9 | Bamboozle"],
-      milspec:    ["XM1014 | Zombie Offensive", "MP7 | Neon Ply", "M4A4 | Tooth Fairy", "USP-S | Monster Mashup", "AK-47 | Phantom Disruptor", "M4A1-S | Night Terror", "Galil AR | Akoben"],
-      restricted: ["AWP | No Pray No Spray", "M4A1-S | Darkness Falls", "AK-47 | Legion of Anubis", "MP9 | Starlight Protector", "P90 | Neoqueen"],
-      classified: ["AK-47 | Nightwish", "M4A4 | Spider Lily"],
-      covert:     ["AK-47 | X-Ray", "M4A4 | Temukau"],
-      knife:      ["★ Bayonet", "★ Flip Knife", "★ Gut Knife", "★ Karambit", "★ M9 Bayonet", "★ Huntsman Knife", "★ Falchion Knife", "★ Shadow Daggers", "★ Bowie Knife", "★ Butterfly Knife", "★ Talon Knife", "★ Navaja Knife", "★ Stiletto Knife", "★ Ursus Knife", "★ Classic Knife", "★ Paracord Knife", "★ Survival Knife", "★ Nomad Knife", "★ Skeleton Knife"],
+      milspec:    ["Five-SeveN | Scrawl", "MAC-10 | Ensnared", "MAG-7 | Foresight", "MP5-SD | Necro Jr.", "P2000 | Lifted Spirits", "SCAR-20 | Poultrygeist", "Sawed-Off | Spirit Board"],
+      restricted: ["PP-Bizon | Space Cat", "G3SG1 | Dream Glade", "M4A1-S | Night Terror", "XM1014 | Zombie Offensive", "USP-S | Ticket to Hell"],
+      classified: ["Dual Berettas | Melondrama", "FAMAS | Rapid Eye Movement", "MP7 | Abyssal Apparition"],
+      covert:     ["AK-47 | Nightwish", "MP9 | Starlight Protector"],
+      knife:      ["★ Bowie Knife | Gamma Doppler", "★ Bowie Knife | Lore", "★ Bowie Knife | Autotronic", "★ Bowie Knife | Black Laminate", "★ Bowie Knife | Freehand", "★ Bowie Knife | Bright Water", "★ Butterfly Knife | Gamma Doppler", "★ Butterfly Knife | Lore", "★ Butterfly Knife | Autotronic", "★ Butterfly Knife | Black Laminate", "★ Butterfly Knife | Freehand", "★ Butterfly Knife | Bright Water", "★ Falchion Knife | Gamma Doppler", "★ Falchion Knife | Lore", "★ Falchion Knife | Autotronic", "★ Falchion Knife | Black Laminate", "★ Falchion Knife | Freehand", "★ Falchion Knife | Bright Water", "★ Huntsman Knife | Gamma Doppler", "★ Huntsman Knife | Lore", "★ Huntsman Knife | Autotronic", "★ Huntsman Knife | Black Laminate", "★ Huntsman Knife | Freehand", "★ Huntsman Knife | Bright Water", "★ Shadow Daggers | Gamma Doppler", "★ Shadow Daggers | Lore", "★ Shadow Daggers | Autotronic", "★ Shadow Daggers | Black Laminate", "★ Shadow Daggers | Freehand", "★ Shadow Daggers | Bright Water"],
     },
   },
   "chroma": {
     name: "Chroma 2 Case",
     skins: {
-      consumer:   ["Five-SeveN | Violent Daimyo", "MP7 | Gunsmoke", "P2000 | Panther", "P250 | See Ya Later", "Sawed-Off | Snake Camo"],
-      industrial: ["AUG | Aristocrat", "MAC-10 | Neon Rider", "Nova | Antique", "Tec-9 | Titanium Bit", "XM1014 | Red Python"],
-      milspec:    ["M4A4 | Radiation Hazard", "P90 | Shallow Grave", "AK-47 | Carbone Fiber", "Desert Eagle | Bronze Deco", "USP-S | Torque", "Galil AR | Eco", "CZ75-Auto | Imprint"],
-      restricted: ["AK-47 | Elite Build", "M4A1-S | Icarus Fell", "SG 553 | Cyrex", "Glock-18 | Catacombs", "AWP | Pit Viper"],
-      classified: ["M4A1-S | Bright Water", "Galil AR | Crimson Tsunami"],
-      covert:     ["AK-47 | Hydroponic", "M4A4 | Desolate Space"],
-      knife:      ["★ Bayonet", "★ Flip Knife", "★ Gut Knife", "★ Karambit", "★ M9 Bayonet", "★ Huntsman Knife", "★ Falchion Knife", "★ Shadow Daggers", "★ Bowie Knife", "★ Butterfly Knife", "★ Talon Knife", "★ Navaja Knife", "★ Stiletto Knife", "★ Ursus Knife", "★ Classic Knife", "★ Paracord Knife", "★ Survival Knife", "★ Nomad Knife", "★ Skeleton Knife"],
+      milspec:    ["AK-47 | Elite Build", "MP7 | Armor Core", "Desert Eagle | Bronze Deco", "P250 | Valence", "Negev | Man-o'-war", "Sawed-Off | Origami"],
+      restricted: ["AWP | Worm God", "MAG-7 | Heat", "CZ75-Auto | Pole Position", "UMP-45 | Grand Prix"],
+      classified: ["Five-SeveN | Monkey Business", "Galil AR | Eco", "FAMAS | Djinn"],
+      covert:     ["M4A1-S | Hyper Beast", "MAC-10 | Neon Rider"],
+      knife:      ["★ Bayonet | Marble Fade", "★ Bayonet | Tiger Tooth", "★ Bayonet | Doppler", "★ Bayonet | Damascus Steel", "★ Bayonet | Ultraviolet", "★ Bayonet | Rust Coat", "★ Flip Knife | Marble Fade", "★ Flip Knife | Tiger Tooth", "★ Flip Knife | Doppler", "★ Flip Knife | Damascus Steel", "★ Flip Knife | Ultraviolet", "★ Flip Knife | Rust Coat", "★ Gut Knife | Marble Fade", "★ Gut Knife | Tiger Tooth", "★ Gut Knife | Doppler", "★ Gut Knife | Damascus Steel", "★ Gut Knife | Ultraviolet", "★ Gut Knife | Rust Coat", "★ Karambit | Marble Fade", "★ Karambit | Tiger Tooth", "★ Karambit | Doppler", "★ Karambit | Damascus Steel", "★ Karambit | Ultraviolet", "★ Karambit | Rust Coat", "★ M9 Bayonet | Marble Fade", "★ M9 Bayonet | Tiger Tooth", "★ M9 Bayonet | Doppler", "★ M9 Bayonet | Damascus Steel", "★ M9 Bayonet | Ultraviolet", "★ M9 Bayonet | Rust Coat"],
     },
   },
   "cobblestone": {
     name: "Cobblestone Souvenir Package",
+    souvenir: true,
     skins: {
-      consumer:   ["PP-Bizon | Sand Dashed", "P250 | Valence", "Five-SeveN | Violent Daimyo", "Desert Eagle | Cobalt Disruption", "CZ75-Auto | Army Mesh"],
-      industrial: ["XM1014 | Grassland", "MP7 | Armor Core", "Galil AR | Shattered", "M249 | System Lock", "SG 553 | Pulse"],
-      milspec:    ["P2000 | Pathfinder", "FAMAS | Spitfire", "M4A1-S | Bright Water", "AK-47 | Carbone Fiber", "Glock-18 | Bunsen Burner", "Nova | Antique", "P90 | Trigon"],
-      restricted: ["M4A4 | Faded Zebra", "AK-47 | Safari Mesh", "MP7 | Forest DDPAT", "USP-S | Forest Leaves", "SSG 08 | Abyss"],
-      classified: ["M4A1-S | Master Piece", "P90 | Death by Kitty"],
-      covert:     ["M4A4 | Howl"],
-      knife:      ["★ AWP | Dragon Lore"],
+      consumer:   ["P90 | Storm", "SCAR-20 | Storm", "Dual Berettas | Briar", "MAC-10 | Indigo", "UMP-45 | Indigo"],
+      industrial: ["MAG-7 | Silver", "Nova | Green Apple", "Sawed-Off | Rust Coat", "USP-S | Royal Blue"],
+      milspec:    ["P2000 | Chainmail", "MP9 | Dark Age"],
+      restricted: ["CZ75-Auto | Chalice", "Desert Eagle | Hand Cannon"],
+      classified: ["M4A1-S | Knight"],
+      covert:     ["AWP | Dragon Lore"],
     },
   },
 };
@@ -1944,11 +1937,11 @@ client.on('interactionCreate', async (interaction) => {
     try { await preloadCaseImages(caseData); }
     catch (e) { console.log('[KASA] görsel ön-yükleme hatası:', e.message); }
 
-    const rarity = rollRarity();
+    const rarity = rollRarity(caseData);
     const skinPool = caseData.skins[rarity];
     const skin = skinPool[Math.floor(Math.random() * skinPool.length)];
     const condition = rollCondition();
-    const isStatTrak = ['milspec','restricted','classified','covert','knife'].includes(rarity) && Math.random() < 0.1;
+    const isStatTrak = canBeStatTrak(caseData, skin) && Math.random() < 0.1;
     const stPrefix = isStatTrak ? 'StatTrak™ ' : '';
     const fullName = `${stPrefix}${skin} (${condition.short})`;
     const info = RARITY_INFO[rarity];

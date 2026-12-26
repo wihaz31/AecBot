@@ -60,12 +60,13 @@ doğrudan `redisSet` çağırmak yerine bu yardımcıları kullan.
   kayan şerit çizer; kazanan item şeritte sabit `CASE_WIN_INDEX`'te durur,
   kaydırma miktarı ona göre hesaplanır. Çıkan her item envantere gider.
 - **Skin görselleri**: `skin-images.json` (skin adı → Steam CDN URL) repoda
-  duruyor; 194 skinin 173'ü kapsanıyor, kalanlar yazılı kartla çiziliyor.
+  duruyor ve kasalardaki tüm skinleri kapsıyor.
   Görseller ilk kasa açılışında indirilip küçültülerek `.skin-cache/`
   altına yazılır (kasa başına ~1 MB, ilk sefer ~2 sn, sonrası ~20 ms).
   İndirme başarısız olursa yazılı karta düşer — kasa açma hiçbir durumda
   bu yüzden bozulmamalı. `community.akamai.steamstatic.com` erişimi gerekir.
-  JSON'u yenilemek için kaynak: ByMykel/CSGO-API `skins.json`.
+  `CASES` ve bu JSON, ByMykel/CSGO-API `crates.json` verisinden üretildi;
+  yeni kasa eklerken isimleri oradan al, elle uydurma.
 - **Ekonomi yok**: coin, bahis ve blackjack kaldırıldı. Yeni özellik
   eklerken coin varsayma.
 - **Müzik**: yt-dlp → play-dl → SoundCloud sırasıyla fallback'li.
