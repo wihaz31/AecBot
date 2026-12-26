@@ -71,12 +71,6 @@ const EMOJI_2 = "🪢";
 const PORT = process.env.PORT || 8000;
 const CMD_KEY = process.env.CMD_KEY || "";
 
-// Kick
-const KICK_CHANNEL_SLUG = "zeitnot";
-const KICK_NOTIFY_CHANNEL_ID = process.env.KICK_NOTIFY_CHANNEL_ID || "705537838770421761";
-// Kick Pusher kanal ID — kick.com/zeitnot sayfasında F12 > Network > zeitnot isteği > JSON'daki "id"
-const KICK_CHANNEL_ID = process.env.KICK_CHANNEL_ID || "";
-
 // Roblox
 const ROBLOX_USER_ID = "2575829815";
 const ROBLOX_COOKIE = process.env.ROBLOX_COOKIE || "";
@@ -1321,95 +1315,6 @@ async function checkBirthdays() {
 }
 
 /* =========================
-   KİCK BİLDİRİMİ
-========================= */
-let kickWasLive = false;
-
-// Bildirim gönderilecek kanalları belirle:
-//  - kickNotifyChannelId dolu olan her sunucuya gönderilir
-//  - kickNotifyChannelId === false olan sunucu bildirimi kapatmıştır
-//  - hiçbir sunucu ayar yapmamışsa eski sabit kanala düşülür (geriye dönük uyum)
-function kickNotifyTargets() {
-  const ids = Object.values(guildConfig)
-    .map(c => c.kickNotifyChannelId)
-    .filter(id => typeof id === 'string' && id);
-  if (ids.length) return ids;
-  const optedOut = Object.values(guildConfig).some(c => c.kickNotifyChannelId === false);
-  return optedOut ? [] : [KICK_NOTIFY_CHANNEL_ID];
-}
-
-async function sendKickNotification() {
-  const targets = kickNotifyTargets();
-  if (!targets.length) { console.log(`[KICK] Bildirim kanalı yok, gönderilmedi`); return; }
-  for (const id of targets) {
-    try {
-      const ch = await client.channels.fetch(id);
-      if (ch?.isTextBased()) {
-        await ch.send(`🔴 **Dünya çapında ADC Berkay Zeitnot Aşıkuzun şimdi yayında!**\nhttps://kick.com/${KICK_CHANNEL_SLUG}`);
-        console.log(`[KICK] Bildirim gönderildi: #${ch.name}`);
-      }
-    } catch (e) {
-      console.error(`[KICK] Bildirim hatası (${id}): ${e.message}`);
-    }
-  }
-}
-
-function startKickPusher() {
-  if (!KICK_CHANNEL_ID) {
-    console.log(`[KICK] KICK_CHANNEL_ID ayarlanmamış, Pusher başlatılmıyor`);
-    return;
-  }
-  const WS = require('ws');
-  const PUSHER_URL = `wss://ws-us2.pusher.com/app/eb1d5f283081a78b932c?protocol=7&client=js&version=8.4.0&flash=false`;
-  let reconnectDelay = 5000;
-
-  function connect() {
-    const ws = new WS(PUSHER_URL);
-
-    ws.on('open', () => {
-      console.log(`[KICK] Pusher bağlandı`);
-      reconnectDelay = 5000;
-      ws.send(JSON.stringify({
-        event: 'pusher:subscribe',
-        data: { auth: '', channel: `channel.${KICK_CHANNEL_ID}` },
-      }));
-    });
-
-    ws.on('message', async (raw) => {
-      let msg;
-      try { msg = JSON.parse(raw); } catch { return; }
-
-      if (msg.event === 'App\\Events\\StreamerIsLive') {
-        if (!kickWasLive) {
-          kickWasLive = true;
-          await sendKickNotification();
-        }
-      } else if (msg.event === 'App\\Events\\StreamerIsOffline') {
-        console.log(`[KICK] Yayın bitti`);
-        kickWasLive = false;
-      } else if (msg.event === 'pusher:ping') {
-        ws.send(JSON.stringify({ event: 'pusher:pong', data: {} }));
-      }
-    });
-
-    ws.on('close', (code) => {
-      console.log(`[KICK] Pusher bağlantısı kapandı (${code}), ${reconnectDelay/1000}sn sonra yeniden bağlanılıyor`);
-      setTimeout(connect, reconnectDelay);
-      reconnectDelay = Math.min(reconnectDelay * 2, 60000);
-    });
-
-    ws.on('error', (e) => {
-      console.error(`[KICK] Pusher hatası: ${e.message}`);
-    });
-  }
-
-  connect();
-}
-
-// Eski polling (artık kullanılmıyor, geriye dönük uyumluluk)
-async function checkKick() {}
-
-/* =========================
    GEMİNİ
 ========================= */
 async function uploadMemoryToGemini() {
@@ -1855,13 +1760,6 @@ const SLASH_COMMANDS = [
         type: ApplicationCommandOptionType.Subcommand,
         options: [{ name: 'kanal', description: 'Kanal', type: ApplicationCommandOptionType.Channel, required: true, channelTypes: [ChannelType.GuildText] }],
       },
-      {
-        name: 'kick',
-        description: 'Kick yayın bildirimi kanalını ayarla',
-        type: ApplicationCommandOptionType.Subcommand,
-        options: [{ name: 'kanal', description: 'Kanal', type: ApplicationCommandOptionType.Channel, required: true, channelTypes: [ChannelType.GuildText] }],
-      },
-      { name: 'kick-kapat', description: 'Bu sunucuda Kick yayın bildirimini kapat', type: ApplicationCommandOptionType.Subcommand },
       { name: 'göster', description: 'Mevcut ayarları göster', type: ApplicationCommandOptionType.Subcommand },
     ],
   },
@@ -2018,7 +1916,6 @@ const client = new Client({
 
 client.once("ready", async () => {
   console.log(`[BOT] ${client.user.tag} hazır`);
-  startKickPusher();
 
   await client.application.commands.set(SLASH_COMMANDS);
   console.log('[BOT] Slash komutları kaydedildi');
@@ -2741,35 +2638,21 @@ client.on('interactionCreate', async (interaction) => {
       return;
     }
     const sub = interaction.options.getSubcommand();
-    if (sub === 'sohbet' || sub === 'seed' || sub === 'kick') {
+    if (sub === 'sohbet' || sub === 'seed') {
       const channel = interaction.options.getChannel('kanal');
       if (!channel?.isTextBased?.()) { await interaction.reply({ content: 'Metin kanalı seç.', flags: 64 }); return; }
       if (!guildConfig[interaction.guildId]) guildConfig[interaction.guildId] = {};
-      const labels = { sohbet: 'Sohbet/kutlama', seed: 'Öğrenme (seed)', kick: 'Kick yayın bildirimi' };
       if (sub === 'sohbet') guildConfig[interaction.guildId].sohbetChannelId = channel.id;
-      else if (sub === 'seed') guildConfig[interaction.guildId].seedChannelId = channel.id;
-      else guildConfig[interaction.guildId].kickNotifyChannelId = channel.id;
+      else guildConfig[interaction.guildId].seedChannelId = channel.id;
       saveGuildConfig();
-      await interaction.reply({ content: `✅ ${labels[sub]} kanalı <#${channel.id}> olarak ayarlandı.`, flags: 64 });
-      return;
-    }
-    if (sub === 'kick-kapat') {
-      if (!guildConfig[interaction.guildId]) guildConfig[interaction.guildId] = {};
-      guildConfig[interaction.guildId].kickNotifyChannelId = false;
-      saveGuildConfig();
-      await interaction.reply({ content: '🔕 Bu sunucuda Kick yayın bildirimi kapatıldı.', flags: 64 });
+      await interaction.reply({ content: `✅ ${sub === 'sohbet' ? 'Sohbet/kutlama' : 'Öğrenme (seed)'} kanalı <#${channel.id}> olarak ayarlandı.`, flags: 64 });
       return;
     }
     if (sub === 'göster') {
       const cfg = guildConfig[interaction.guildId] || {};
       const sohbet = cfg.sohbetChannelId ? `<#${cfg.sohbetChannelId}>` : '_ayarlanmamış_';
       const seed = cfg.seedChannelId ? `<#${cfg.seedChannelId}>` : '_ayarlanmamış_';
-      const kick = cfg.kickNotifyChannelId === false
-        ? '_kapalı_'
-        : cfg.kickNotifyChannelId
-          ? `<#${cfg.kickNotifyChannelId}>`
-          : `_ayarlanmamış_`;
-      await interaction.reply({ content: `**Sunucu Ayarları**\nSohbet/kutlama: ${sohbet}\nÖğrenme (seed): ${seed}\nKick bildirimi: ${kick}`, flags: 64 });
+      await interaction.reply({ content: `**Sunucu Ayarları**\nSohbet/kutlama: ${sohbet}\nÖğrenme (seed): ${seed}`, flags: 64 });
       return;
     }
     return;
@@ -3005,35 +2888,6 @@ client.on("messageCreate", async (message) => {
       await message.reply("sentReminders/Celebrations sıfırlandı, checkBirthdays çalıştırılıyor...");
       await checkBirthdays();
       await message.reply("checkBirthdays tamamlandı.");
-      return;
-    }
-    if (lower === "*kick test") {
-      const ENDPOINTS = [
-        `https://kick.com/api/v2/channels/${KICK_CHANNEL_SLUG}`,
-        `https://kick.com/api/internal/v2/channels/${KICK_CHANNEL_SLUG}`,
-        `https://kick.com/api/v1/channels/${KICK_CHANNEL_SLUG}`,
-      ];
-      const HEADERS = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-        "Accept": "application/json, text/plain, */*",
-        "Referer": "https://kick.com/",
-      };
-      const results = [];
-      for (const url of ENDPOINTS) {
-        try {
-          const r = await fetchWithTimeout(url, { headers: HEADERS }, 8000);
-          const ct = r.headers.get("content-type") || "";
-          if (!r.ok) { results.push(`❌ ${url.split('/').slice(-2).join('/')} → ${r.status}`); continue; }
-          if (!ct.includes("json")) { results.push(`⚠️ ${url.split('/').slice(-2).join('/')} → JSON değil`); continue; }
-          const data = await r.json();
-          const isLive = !!(data.livestream || data.is_live || data.channel?.is_live);
-          results.push(`✅ ${url.split('/').slice(-2).join('/')} → ${isLive ? '🔴 CANLI' : '⚫ offline'}`);
-        } catch (e) {
-          results.push(`❌ ${url.split('/').slice(-2).join('/')} → ${e.message?.slice(0, 40)}`);
-        }
-      }
-      results.push(`kickWasLive: ${kickWasLive}`);
-      await message.reply(results.join('\n'));
       return;
     }
     if (lower === "*redis test") {
