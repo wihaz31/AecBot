@@ -75,11 +75,6 @@ const CMD_KEY = process.env.CMD_KEY || "";
 const ROBLOX_USER_ID = "2575829815";
 const ROBLOX_COOKIE = process.env.ROBLOX_COOKIE || "";
 
-// Gemini
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
-const GEMINI_MODEL = "gemini-2.5-flash-lite";
-let geminiFileUri = null;
-
 // Upstash Redis
 const UPSTASH_URL = process.env.UPSTASH_REDIS_REST_URL || "";
 const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || "";
@@ -292,45 +287,6 @@ function handleSimpleChoiceQuestion(text) {
   if (!hasRel) return false;
   return SWEAR_TERMS.some((w) => t.includes(w));
 }
-
-/* =========================
-   HAFIZA FONKSİYONLARI
-========================= */
-async function fetchRecentHistory(channel, n = 10) {
-  if (memory.length === 0) return "";
-  const usable = memory.filter((m) => m.length < 200);
-  if (usable.length === 0) return "";
-  return usable.slice(-n).join("\n");
-}
-
-async function fetchRecentMessages(channel, limit = 20) {
-  try {
-    const msgs = await channel.messages.fetch({ limit });
-    return Array.from(msgs.values())
-      .reverse()
-      .map((m) => `${m.author.username}: ${m.content}`)
-      .filter((s) => s.length < 300);
-  } catch {
-    return [];
-  }
-}
-
-function getRandomMemory(n = 5) {
-  const usable = memory.filter((m) => m.length < 200);
-  if (usable.length === 0) return "";
-  const shuffled = [...usable].sort(() => Math.random() - 0.5);
-  return shuffled.slice(0, n).join("\n");
-}
-
-/* =========================
-   GEMİNİ SİSTEM PROMPTU
-========================= */
-const SYSTEM_PROMPT = `Sen bir Türk Discord sunucusunda yaşayan bir botsun. Kısa, samimi, bazen argo konuşuyorsun.
-- Cevaplar genelde 1-5 kelime. Çoğu zaman tek kelime yeterli: "he", "yok", "ya", "amk", "neyse"
-- Yazım kurallarına uymak zorunda değilsin, küçük harf kullan
-- Noktalama işareti kullanma
-- Dini hakaretlerden kaçın
-- Konuşmayı devam ettir, soru sormak zorunda değilsin`;
 
 /* =========================
    MARKOV ZİNCİRİ
@@ -1105,78 +1061,6 @@ async function checkBirthdays() {
 }
 
 /* =========================
-   GEMİNİ
-========================= */
-async function uploadMemoryToGemini() {
-  if (!GEMINI_API_KEY || memory.length === 0) return;
-  const text = memory.join("\n");
-  const blob = new Blob([text], { type: "text/plain" });
-  const form = new FormData();
-  form.append("file", blob, "memory.txt");
-  try {
-    const r = await fetchWithTimeout(
-      `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${GEMINI_API_KEY}`,
-      { method: "POST", body: form },
-      30000
-    );
-    if (!r.ok) return;
-    const data = await r.json();
-    geminiFileUri = data?.file?.uri;
-    console.log(`[GEMİNİ] Hafıza dosyası yüklendi: ${geminiFileUri}`);
-  } catch (e) {
-    console.error("[GEMİNİ] Upload hatası:", e.message);
-  }
-}
-
-async function askGemini(prompt, useFile = false, recentHistory = "") {
-  if (!GEMINI_API_KEY) return null;
-  try {
-    const parts = [];
-    if (useFile && geminiFileUri) {
-      parts.push({ fileData: { mimeType: "text/plain", fileUri: geminiFileUri } });
-    } else if (recentHistory) {
-      parts.push({ text: `Son mesajlar:\n${recentHistory}\n\n` });
-    }
-    parts.push({ text: prompt });
-
-    const body = {
-      system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
-      contents: [{ role: "user", parts }],
-      generationConfig: {
-        temperature: 0.95,
-        maxOutputTokens: 200,
-        topP: 0.9,
-      },
-    };
-
-    const r = await fetchWithTimeout(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      },
-      15000
-    );
-    if (!r.ok) {
-      const errText = await r.text().catch(() => "");
-      console.log("[GEMİNİ] API hatası:", r.status, errText.slice(0, 200));
-      return null;
-    }
-    const data = await r.json();
-    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    if (!text) return null;
-    const cleaned = text.replace(/[*_`~|]/g, "").trim();
-    if (containsReligiousAbuse(cleaned)) return null;
-    if (!cleaned) return null;
-    return cleaned;
-  } catch (e) {
-    console.log("[GEMİNİ] catch hatası:", e.message);
-    return null;
-  }
-}
-
-/* =========================
    MÜZİK (yt-dlp)
 ========================= */
 const musicQueues = new Map();
@@ -1654,7 +1538,6 @@ async function runSeed() {
     seedState.channelName = channelNames.join(", ");
     buildMarkov(rawMessages);
     if (memory.length > MAX_MEMORY_MESSAGES) memory.splice(0, memory.length - MAX_MEMORY_MESSAGES);
-    uploadMemoryToGemini();
     saveSeedMemory();
     seedState.running = false;
     seedState.done = true;
@@ -1746,7 +1629,6 @@ client.once("ready", async () => {
       rawMessages.push(idx >= 0 ? entry.slice(idx + 2) : entry);
     }
     buildMarkov(rawMessages);
-    uploadMemoryToGemini();
     seedState.running = false;
     seedState.done = true;
     console.log(`[SEED] Redis cache'inden yüklendi: ${memory.length} mesaj (Discord taraması atlandı)`);
@@ -2406,11 +2288,6 @@ client.on("messageCreate", async (message) => {
         s.startedAt ? `süre: ${formatDuration(Date.now() - s.startedAt)}` : null,
       ].filter(Boolean);
       await message.reply(lines.join("\n"));
-      return;
-    }
-    if (lower === "*gemini test") {
-      const out = await askGemini("Merhaba, nasılsın?", false);
-      await message.reply(out ? `Gemini: ${out}` : "Gemini yanıt vermedi (key kontrol et)");
       return;
     }
     if (lower === "*bday test") {
