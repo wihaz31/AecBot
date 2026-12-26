@@ -504,6 +504,7 @@ const CASE_CARD_W = 118;
 const CASE_CARD_GAP = 8;
 const CASE_SLOT = CASE_CARD_W + CASE_CARD_GAP;
 const CASE_SPIN_MS = 8000;    // şeridin dönme süresi
+const CASE_REVEAL_MS = 3000;  // bıçak/eldiven çıkınca şeritten sonraki açılış sahnesi
 const CASE_WIN_INDEX = 48;   // kazanan itemin şeritteki yeri
 const CASE_REEL_LEN = 54;
 
@@ -586,7 +587,10 @@ async function loadSkinImage(name) {
 // Bir kasanın tüm skinlerini önceden yükle (ilk açılışta birkaç saniye sürer)
 async function preloadCaseImages(caseData) {
   const names = new Set();
-  for (const arr of Object.values(caseData.skins)) for (const s of arr) names.add(s);
+  // Bıçak/eldivenler şeritte gizli çizilir; görseli yalnızca çıkarsa indirilir
+  for (const [rarity, arr] of Object.entries(caseData.skins)) {
+    if (rarity !== 'knife') for (const s of arr) names.add(s);
+  }
   const todo = [...names].filter(n => !skinImages.has(n));
   if (!todo.length) return;
   const CONCURRENCY = 6;
@@ -607,6 +611,79 @@ function caseCardLines(label) {
     out.push(line);
   }
   return out.slice(0, 2);
+}
+
+// Altın madalya: nadir özel eşyanın gizli hali
+function drawRareMedal(ctx, cx, cy, radius) {
+  const g = ctx.createRadialGradient(cx - radius * 0.3, cy - radius * 0.3, 0, cx, cy, radius);
+  g.addColorStop(0, '#fff3b0');
+  g.addColorStop(0.5, '#ffd700');
+  g.addColorStop(1, '#a87800');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#7a5600';
+  ctx.lineWidth = Math.max(1, radius * 0.06);
+  ctx.beginPath(); ctx.arc(cx, cy, radius * 0.84, 0, Math.PI * 2); ctx.stroke();
+
+  ctx.fillStyle = '#6b4a00';
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rr = radius * (i % 2 ? 0.27 : 0.64);
+    const a = -Math.PI / 2 + i * Math.PI / 5;
+    ctx.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+  }
+  ctx.closePath(); ctx.fill();
+}
+
+// Bıçak/eldiven açılışı. t: 0→1. Madalya büyür, parlar, eşya ortaya çıkar.
+function drawRareReveal(ctx, reel, scrollX, W, H, label, t) {
+  const FLASH = 0.45;
+  const cx = W / 2;
+  drawCaseFrame(ctx, reel, scrollX, W, H, true);
+  ctx.fillStyle = `rgba(12,10,4,${Math.min(0.92, t * 3)})`;
+  ctx.fillRect(0, 0, W, H);
+
+  // Dönen altın ışınlar
+  const cy = H / 2 - 14;
+  ctx.fillStyle = `rgba(255,205,50,${0.2 * Math.min(1, t * 3)})`;
+  for (let i = 0; i < 12; i++) {
+    const a = i * Math.PI / 6 + t * 0.9;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(a) * W, cy + Math.sin(a) * W);
+    ctx.lineTo(cx + Math.cos(a + 0.2) * W, cy + Math.sin(a + 0.2) * W);
+    ctx.fill();
+  }
+
+  if (t < FLASH) {
+    const p = t / FLASH;
+    const shake = Math.sin(p * 40) * 5 * p;
+    // Kazanan kartın madalyasının üstünden başlayıp ortaya kayar
+    const cardOffset = CASE_WIN_INDEX * CASE_SLOT - scrollX;
+    drawRareMedal(ctx, cx + cardOffset * (1 - p) + shake, 92 + (cy + 14 - 92) * p, 30 + 45 * p * p);
+  } else {
+    const p = Math.min(1, (t - FLASH) / 0.3);
+    const scale = 0.5 + 0.5 * (1 + 2.7 * Math.pow(p - 1, 3) + 1.7 * Math.pow(p - 1, 2)); // hafif taşıp oturur
+    const sprite = skinImages.get(label) || null;
+    if (sprite) {
+      const iw = SKIN_IMG_W * scale, ih = iw * sprite.height / sprite.width;
+      ctx.drawImage(sprite, cx - iw / 2, cy - ih / 2, iw, ih);
+    } else {
+      drawRareMedal(ctx, cx, cy, 55 * scale);
+    }
+    ctx.fillStyle = '#ffd700';
+    ctx.font = 'bold 22px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, cx, H - 24);
+  }
+
+  // Beyaz parlama: madalyadan eşyaya geçişi örter
+  const flash = 1 - Math.abs(t - FLASH) / 0.12;
+  if (flash > 0) {
+    ctx.fillStyle = `rgba(255,248,215,${flash})`;
+    ctx.fillRect(0, 0, W, H);
+  }
 }
 
 function drawCaseFrame(ctx, reel, scrollX, W, H, settled) {
@@ -658,7 +735,10 @@ function drawCaseFrame(ctx, reel, scrollX, W, H, settled) {
     ctx.strokeRect(x + 0.5, cardY + 0.5, CASE_CARD_W - 1, cardH - 1);
 
     // Skin görseli (varsa); yoksa isim kartın ortasına yazılır
-    const sprite = skinImages.get(item.label) || null;
+    // Bıçak/eldivenler CS2'deki gibi gizli: hangisi olduğu ancak açılışta görünür
+    const mystery = item.rarity === 'knife';
+    const sprite = mystery ? null : skinImages.get(item.label) || null;
+    if (mystery) drawRareMedal(ctx, x + CASE_CARD_W / 2, cardY + 46, 30);
     if (sprite) {
       const iw = CASE_CARD_W - 14;
       const ih = Math.round(iw * sprite.height / sprite.width);
@@ -666,14 +746,14 @@ function drawCaseFrame(ctx, reel, scrollX, W, H, settled) {
     }
 
     // İsim
-    const lines = caseCardLines(item.label);
+    const lines = mystery ? ['Nadir', 'Özel Eşya'] : caseCardLines(item.label);
     ctx.fillStyle = isWinner ? '#ffffff' : '#c8cdd4';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const startY = sprite
+    const startY = sprite || mystery
       ? cardY + cardH - 46                                  // görsel varsa alta
       : cardY + cardH / 2 - (lines.length - 1) * 11;        // yoksa ortaya
-    const lineGap = sprite ? 15 : 22;
+    const lineGap = sprite || mystery ? 15 : 22;
     lines.forEach((ln, k) => {
       ctx.font = `${k === 0 ? 'bold ' : ''}13px sans-serif`;
       ctx.fillText(ln, x + CASE_CARD_W / 2, startY + k * lineGap);
@@ -728,26 +808,41 @@ async function generateCaseGif(caseData, wonLabel, wonRarity) {
   const jitter = (Math.random() - 0.5) * (CASE_CARD_W * 0.5);
   const target = CASE_WIN_INDEX * CASE_SLOT + jitter;
 
+  const isRare = wonRarity === 'knife';
+  if (isRare) await loadSkinImage(wonLabel);
+
+  // Palet öğrenme sürenin çoğunu yiyor: şerit kayarken az örnekle ve iki karede
+  // bir öğren, duran karede tam kalite. (gif-encoder-2'de setQuality etkisiz,
+  // kullanılan alan sample.)
+  const pushFrame = async (delay, { full = false, reuse = false } = {}) => {
+    encoder.sample = full ? 10 : 30;
+    encoder.reuseTab = reuse;
+    encoder.setDelay(delay);
+    encoder.addFrame(ctx);
+    await new Promise(setImmediate);        // üretim sürerken bot (ve müzik) donmasın
+  };
+
   // Konum geçen süreye göre hesaplanır; kare aralığı uzasa da hız zıplamaz.
   // Şerit yavaşladıkça daha seyrek kare yeterli, GIF boyutu küçük kalır.
-  let frame = 0;
-  for (let ms = 0; ;) {
-    const t = Math.min(1, ms / CASE_SPIN_MS);
-    const done = t === 1;
+  for (let ms = 0, frame = 0; ms < CASE_SPIN_MS; frame++) {
+    const t = ms / CASE_SPIN_MS;
     const eased = 1 - Math.pow(1 - t, 3);   // hızlı başla, yavaş bitir
-    const delay = done ? 3000 : t < 0.6 ? 50 : t < 0.85 ? 70 : 100;
-
-    // Palet öğrenme sürenin çoğunu yiyor: şerit kayarken az örnekle ve iki karede
-    // bir öğren, duran karede tam kalite. (gif-encoder-2'de setQuality etkisiz,
-    // kullanılan alan sample.)
-    encoder.sample = done ? 10 : 30;
-    encoder.reuseTab = !done && frame++ % 2 === 1;
-    encoder.setDelay(delay);
-    drawCaseFrame(ctx, reel, target * eased, W, H, done);
-    encoder.addFrame(ctx);
-    if (done) break;
+    const delay = t < 0.6 ? 50 : t < 0.85 ? 70 : 100;
+    drawCaseFrame(ctx, reel, target * eased, W, H, false);
+    await pushFrame(delay, { reuse: frame % 2 === 1 });
     ms += delay;
-    await new Promise(setImmediate);        // üretim sürerken bot (ve müzik) donmasın
+  }
+  drawCaseFrame(ctx, reel, target, W, H, true);
+  await pushFrame(isRare ? 700 : 3000, { full: true });
+
+  if (isRare) {
+    const STEP = 70;
+    for (let ms = 700; ms < CASE_REVEAL_MS; ms += STEP) {
+      drawRareReveal(ctx, reel, target, W, H, wonLabel, (ms - 700) / (CASE_REVEAL_MS - 700));
+      await pushFrame(STEP);
+    }
+    drawRareReveal(ctx, reel, target, W, H, wonLabel, 1);
+    await pushFrame(3000, { full: true });
   }
 
   encoder.finish();
@@ -1961,7 +2056,7 @@ client.on('interactionCreate', async (interaction) => {
       await interaction.editReply({ content: `🎁 **${caseData.name}** açılıyor...`, files: [att] });
       // Sonucu şerit durunca yaz; pay, GIF'in kullanıcıda yüklenme süresi için.
       // Sadece metin düzenlendiği için GIF mesajda kalır.
-      await new Promise(r => setTimeout(r, CASE_SPIN_MS + 1500));
+      await new Promise(r => setTimeout(r, CASE_SPIN_MS + (rarity === 'knife' ? CASE_REVEAL_MS : 0) + 1500));
     } catch (err) {
       console.error('[KASA GIF]', err);
     }

@@ -59,6 +59,8 @@ doğrudan `redisSet` çağırmak yerine bu yardımcıları kullan.
 - **Kasa açma**: bedava ve sınırsız. `generateCaseGif` CS2'deki gibi yatay
   kayan şerit çizer; kazanan item şeritte sabit `CASE_WIN_INDEX`'te durur,
   kaydırma miktarı ona göre hesaplanır. Çıkan her item envantere gider.
+  Bıçak/eldiven (`knife`) şeritte altın madalya olarak gizli geçer; çıkarsa
+  `drawRareReveal` sahnesi oynar. Sonuç metni animasyon bitince yazılır.
 - **Skin görselleri**: `skin-images.json` (skin adı → Steam CDN URL) repoda
   duruyor ve kasalardaki tüm skinleri kapsıyor.
   Görseller ilk kasa açılışında indirilip küçültülerek `.skin-cache/`
