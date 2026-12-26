@@ -1972,7 +1972,7 @@ client.on('interactionCreate', async (interaction) => {
       await interaction.editReply(targetId === interaction.user.id ? 'envanterin boş! kasa açarak nadir skinler kazanabilirsin.' : `**${targetName}** kullanıcısının envanteri boş.`);
       return;
     }
-    const rarityOrder = ['knife','covert','classified','restricted','milspec','consumer'];
+    const rarityOrder = ['knife','covert','classified','restricted','milspec','industrial','consumer'];
     const sorted = [...inv.items].sort((a, b) => rarityOrder.indexOf(a.rarity) - rarityOrder.indexOf(b.rarity));
     const lines = sorted.map((item, i) => `${i + 1}. ${RARITY_INFO[item.rarity]?.color || ''} ${item.name}`);
     const chunks = [];
@@ -1999,7 +1999,7 @@ client.on('interactionCreate', async (interaction) => {
     const senderInv = inventory[interaction.user.id];
     if (verNum > 0 && (!senderInv || senderInv.items.length === 0)) { await interaction.reply({ content: 'Envanterin boş.', flags: 64 }); return; }
 
-    const rarityOrder = ['knife','covert','classified','restricted','milspec','consumer'];
+    const rarityOrder = ['knife','covert','classified','restricted','milspec','industrial','consumer'];
     let senderSorted = [], targetSorted = [];
     if (verNum > 0) {
       senderSorted = [...(senderInv?.items || [])].map((item, origIdx) => ({ item, origIdx }))
