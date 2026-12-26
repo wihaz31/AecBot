@@ -589,7 +589,8 @@ async function preloadCaseImages(caseData) {
   const names = new Set();
   // Bıçak/eldivenler şeritte gizli çizilir; görseli yalnızca çıkarsa indirilir
   for (const [rarity, arr] of Object.entries(caseData.skins)) {
-    if (rarity !== 'knife') for (const s of arr) names.add(s);
+    if (rarity === 'knife') names.add(RARE_ITEM_IMAGE);
+    else for (const s of arr) names.add(s);
   }
   const todo = [...names].filter(n => !skinImages.has(n));
   if (!todo.length) return;
@@ -613,26 +614,32 @@ function caseCardLines(label) {
   return out.slice(0, 2);
 }
 
-// Altın madalya: nadir özel eşyanın gizli hali
-function drawRareMedal(ctx, cx, cy, radius) {
+// CS2'nin defneli "?" madalyası (skin-images.json'daki özel kayıt)
+const RARE_ITEM_IMAGE = 'Rare Special Item';
+const RARE_MEDAL_W = 112;   // karttaki genişlik
+const RARE_MEDAL_Y = 90;    // karttaki dikey merkez
+
+// Nadir özel eşyanın gizli hali; w: görselin genişliği
+function drawRareMedal(ctx, cx, cy, w) {
+  const sprite = skinImages.get(RARE_ITEM_IMAGE);
+  if (sprite) {
+    const h = w * sprite.height / sprite.width;
+    ctx.drawImage(sprite, cx - w / 2, cy - h / 2, w, h);
+    return;
+  }
+  // Görsel inmediyse sade altın madalya
+  const radius = w * 0.28;
   const g = ctx.createRadialGradient(cx - radius * 0.3, cy - radius * 0.3, 0, cx, cy, radius);
   g.addColorStop(0, '#fff3b0');
   g.addColorStop(0.5, '#ffd700');
   g.addColorStop(1, '#a87800');
   ctx.fillStyle = g;
   ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = '#7a5600';
-  ctx.lineWidth = Math.max(1, radius * 0.06);
-  ctx.beginPath(); ctx.arc(cx, cy, radius * 0.84, 0, Math.PI * 2); ctx.stroke();
-
-  ctx.fillStyle = '#6b4a00';
-  ctx.beginPath();
-  for (let i = 0; i < 10; i++) {
-    const rr = radius * (i % 2 ? 0.27 : 0.64);
-    const a = -Math.PI / 2 + i * Math.PI / 5;
-    ctx.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
-  }
-  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `bold ${Math.round(radius * 1.3)}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('?', cx, cy);
 }
 
 // Bıçak/eldiven açılışı. t: 0→1. Madalya büyür, parlar, eşya ortaya çıkar.
@@ -660,7 +667,7 @@ function drawRareReveal(ctx, reel, scrollX, W, H, label, t) {
     const shake = Math.sin(p * 40) * 5 * p;
     // Kazanan kartın madalyasının üstünden başlayıp ortaya kayar
     const cardOffset = CASE_WIN_INDEX * CASE_SLOT - scrollX;
-    drawRareMedal(ctx, cx + cardOffset * (1 - p) + shake, 92 + (cy + 14 - 92) * p, 30 + 45 * p * p);
+    drawRareMedal(ctx, cx + cardOffset * (1 - p) + shake, RARE_MEDAL_Y + (cy + 14 - RARE_MEDAL_Y) * p, RARE_MEDAL_W + 150 * p * p);
   } else {
     const p = Math.min(1, (t - FLASH) / 0.3);
     const scale = 0.5 + 0.5 * (1 + 2.7 * Math.pow(p - 1, 3) + 1.7 * Math.pow(p - 1, 2)); // hafif taşıp oturur
@@ -669,7 +676,7 @@ function drawRareReveal(ctx, reel, scrollX, W, H, label, t) {
       const iw = SKIN_IMG_W * scale, ih = iw * sprite.height / sprite.width;
       ctx.drawImage(sprite, cx - iw / 2, cy - ih / 2, iw, ih);
     } else {
-      drawRareMedal(ctx, cx, cy, 55 * scale);
+      drawRareMedal(ctx, cx, cy, 200 * scale);
     }
     ctx.fillStyle = '#ffd700';
     ctx.font = 'bold 22px sans-serif';
@@ -738,7 +745,14 @@ function drawCaseFrame(ctx, reel, scrollX, W, H, settled) {
     // Bıçak/eldivenler CS2'deki gibi gizli: hangisi olduğu ancak açılışta görünür
     const mystery = item.rarity === 'knife';
     const sprite = mystery ? null : skinImages.get(item.label) || null;
-    if (mystery) drawRareMedal(ctx, x + CASE_CARD_W / 2, cardY + 46, 30);
+    if (mystery) {
+      const gold = ctx.createLinearGradient(0, cardY + cardH - 40, 0, cardY + cardH);
+      gold.addColorStop(0, '#8a6d00');
+      gold.addColorStop(1, '#d9b400');
+      ctx.fillStyle = gold;
+      ctx.fillRect(x + 1, cardY + cardH - 40, CASE_CARD_W - 2, 39);
+      drawRareMedal(ctx, x + CASE_CARD_W / 2, RARE_MEDAL_Y, RARE_MEDAL_W);
+    }
     if (sprite) {
       const iw = CASE_CARD_W - 14;
       const ih = Math.round(iw * sprite.height / sprite.width);
@@ -746,14 +760,15 @@ function drawCaseFrame(ctx, reel, scrollX, W, H, settled) {
     }
 
     // İsim
-    const lines = mystery ? ['Nadir', 'Özel Eşya'] : caseCardLines(item.label);
-    ctx.fillStyle = isWinner ? '#ffffff' : '#c8cdd4';
+    const lines = mystery ? ['★ Nadir', 'Özel Eşya'] : caseCardLines(item.label);
+    ctx.fillStyle = isWinner || mystery ? '#ffffff' : '#c8cdd4';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const startY = sprite || mystery
+    const startY = mystery ? cardY + cardH - 32             // altın şeridin içi
+      : sprite
       ? cardY + cardH - 46                                  // görsel varsa alta
       : cardY + cardH / 2 - (lines.length - 1) * 11;        // yoksa ortaya
-    const lineGap = sprite || mystery ? 15 : 22;
+    const lineGap = mystery ? 14 : sprite ? 15 : 22;
     lines.forEach((ln, k) => {
       ctx.font = `${k === 0 ? 'bold ' : ''}13px sans-serif`;
       ctx.fillText(ln, x + CASE_CARD_W / 2, startY + k * lineGap);
