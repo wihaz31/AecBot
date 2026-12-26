@@ -1958,11 +1958,15 @@ client.on('interactionCreate', async (interaction) => {
     try {
       const gif = await generateCaseGif(caseData, skin, rarity);
       const att = new AttachmentBuilder(gif, { name: 'kasa.gif' });
-      await interaction.editReply({ content: caption, files: [att] });
+      await interaction.editReply({ content: `🎁 **${caseData.name}** açılıyor...`, files: [att] });
+      // Sonucu şerit durunca yaz; pay, GIF'in kullanıcıda yüklenme süresi için.
+      // Sadece metin düzenlendiği için GIF mesajda kalır.
+      await new Promise(r => setTimeout(r, CASE_SPIN_MS + 1500));
     } catch (err) {
       console.error('[KASA GIF]', err);
-      await interaction.editReply(caption);
     }
+    await interaction.editReply({ content: caption })
+      .catch(e => console.log('[KASA] sonuç yazılamadı:', e.message));   // mesaj silinmiş olabilir
     return;
   }
 
