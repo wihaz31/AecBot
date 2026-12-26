@@ -37,8 +37,11 @@ Bilinen tuzaklar:
 
 ## Kalıcılık
 
-Upstash Redis. Kayıtlı anahtarlar: `economy`, `inventory`, `birthdays`,
+Upstash Redis. Kayıtlı anahtarlar: `inventory`, `birthdays`,
 `guildConfig`, `seedMemory`, `roleMenus`, `bdaySent`.
+
+Eski `economy` anahtarı artık okunmuyor (ekonomi kaldırıldı); Redis'te
+kalmış olabilir, zararsız.
 
 Yazma işlemleri debounce'lu (`saveInventory`, `saveGuildConfig` vb.) —
 doğrudan `redisSet` çağırmak yerine bu yardımcıları kullan.
@@ -48,14 +51,18 @@ doğrudan `redisSet` çağırmak yerine bu yardımcıları kullan.
 - **Markov**: trigram. Anahtar `"kelime1 kelime2"`, değer `[kelime3, ...]`.
   Seed sunucu geçmişinden çekilir; 5 dakikalık pencerede aynı kişinin
   ardışık mesajları tek mesaj sayılır.
-- **Görsel komutlar** (`/çark`, `/slot`): `canvas` + `gif-encoder-2` ile
+- **Görsel komutlar** (`/çark`, `/kasa`): `canvas` + `gif-encoder-2` ile
   animasyonlu GIF üretir. MP4 kullanma — Discord'da kendiliğinden oynamıyor.
-  Emoji için `NotoColorEmoji` fontu kayıtlı.
+  Emoji için `NotoColorEmoji` fontu kayıtlı, ama sunucuda font olmayabilir:
+  `registerFont` her zaman `fs.existsSync` + `try/catch` arkasında kalmalı,
+  yoksa bot açılışta çöker (bir kez başımıza geldi).
+- **Kasa açma**: bedava ve sınırsız. `generateCaseGif` CS2'deki gibi yatay
+  kayan şerit çizer; kazanan item şeritte sabit `CASE_WIN_INDEX`'te durur,
+  kaydırma miktarı ona göre hesaplanır. Çıkan her item envantere gider.
+- **Ekonomi yok**: coin, bahis ve blackjack kaldırıldı. Yeni özellik
+  eklerken coin varsayma.
 - **Müzik**: yt-dlp → play-dl → SoundCloud sırasıyla fallback'li.
   Spotify linkleri isim aramaya çevrilir (doğrudan stream mümkün değil).
-- **Kick bildirimi**: REST API Cloudflare'e takıldığı için Pusher WebSocket
-  kullanılıyor. `KICK_CHANNEL_ID` env değişkeni gerekir.
-  Hedef kanal `/ayar kick` ile sunucu bazında ayarlanır.
 
 ## Dil
 

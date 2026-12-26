@@ -420,44 +420,6 @@ function randomSentence() {
 }
 
 /* =========================
-   EKONOMİ
-========================= */
-const DEFAULT_BALANCE = 1000;
-const BONUS_AMOUNT = 500;
-const BONUS_COOLDOWN = 24 * 60 * 60 * 1000;
-
-const balances = new Map();
-const lastBonus = new Map();
-
-let economySaveTimer = null;
-function saveEconomy() {
-  if (economySaveTimer) clearTimeout(economySaveTimer);
-  economySaveTimer = setTimeout(() => {
-    redisSet("economy", Object.fromEntries(balances));
-    economySaveTimer = null;
-  }, 3000);
-}
-
-function getBalance(userId) {
-  if (!balances.has(userId)) balances.set(userId, DEFAULT_BALANCE);
-  return balances.get(userId);
-}
-
-function setBalance(userId, amount) {
-  balances.set(userId, Math.max(0, Math.floor(amount)));
-  saveEconomy();
-}
-
-function parseBet(str, userId) {
-  const bal = getBalance(userId);
-  if (!str || str === "hepsi" || str === "all") return bal > 0 ? bal : null;
-  const n = parseInt(str);
-  if (isNaN(n) || n <= 0) return null;
-  if (n > bal) return null;
-  return n;
-}
-
-/* =========================
    ÇARK ÇEVİRİCİ
 ========================= */
 const WHEEL_COLORS = [
@@ -578,8 +540,141 @@ async function generateWheelGif(options, winnerIdx) {
   return Buffer.from(encoder.out.getData());
 }
 
-async function generateSlotGif(finalReels, resultType, delta, newBalance) {
-  const W = 440, H = 210;
+/* =========================
+   KASA AÇILIŞ ANİMASYONU
+   CS2'deki gibi yatay kayan şerit; ortadaki işaretçide durur.
+========================= */
+const CASE_CARD_W = 118;
+const CASE_CARD_GAP = 8;
+const CASE_SLOT = CASE_CARD_W + CASE_CARD_GAP;
+const CASE_WIN_INDEX = 36;   // kazanan itemin şeritteki yeri
+const CASE_REEL_LEN = 42;
+
+// Şerit için rastgele dolgu itemleri üret (kazanan hariç hepsi dekoratif)
+function buildCaseReel(caseData, wonLabel, wonRarity) {
+  const pool = [];
+  for (const [rarity, skins] of Object.entries(caseData.skins)) {
+    // yaygın nadirlikler şeritte daha sık görünsün
+    const reps = rarity === 'consumer' ? 4 : rarity === 'industrial' ? 3 : rarity === 'milspec' ? 2 : 1;
+    for (let i = 0; i < reps; i++) for (const s of skins) pool.push({ label: s, rarity });
+  }
+  const reel = [];
+  for (let i = 0; i < CASE_REEL_LEN; i++) {
+    const p = pool[Math.floor(Math.random() * pool.length)];
+    reel.push({ label: p.label, rarity: p.rarity });
+  }
+  reel[CASE_WIN_INDEX] = { label: wonLabel, rarity: wonRarity };
+  return reel;
+}
+
+// Uzun skin adını kutuya sığdır: "AK-47 | Ice Coaled" → ["AK-47", "Ice Coaled"]
+function caseCardLines(label) {
+  const parts = label.split('|').map(s => s.trim());
+  const out = [];
+  for (const part of parts) {
+    let line = part;
+    if (line.length > 15) line = line.slice(0, 14) + '…';
+    out.push(line);
+  }
+  return out.slice(0, 2);
+}
+
+function drawCaseFrame(ctx, reel, scrollX, W, H, settled) {
+  // Arka plan
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#2a2f38');
+  bg.addColorStop(1, '#15181d');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  const cardY = 46;
+  const cardH = H - 92;
+  const cx = W / 2;
+
+  // Görünür kartları çiz
+  const first = Math.max(0, Math.floor((scrollX - W / 2) / CASE_SLOT) - 1);
+  const last = Math.min(reel.length - 1, Math.ceil((scrollX + W / 2) / CASE_SLOT) + 1);
+
+  for (let i = first; i <= last; i++) {
+    const item = reel[i];
+    if (!item) continue;
+    const info = RARITY_INFO[item.rarity] || RARITY_INFO.consumer;
+    const x = Math.round(cx + i * CASE_SLOT - scrollX - CASE_CARD_W / 2);
+    if (x > W || x + CASE_CARD_W < 0) continue;
+
+    const isWinner = settled && i === CASE_WIN_INDEX;
+
+    // Kart gövdesi
+    const cardGrad = ctx.createLinearGradient(0, cardY, 0, cardY + cardH);
+    cardGrad.addColorStop(0, '#3a4049');
+    cardGrad.addColorStop(1, '#23272e');
+    ctx.fillStyle = cardGrad;
+    ctx.fillRect(x, cardY, CASE_CARD_W, cardH);
+
+    // Nadirlik şeridi (alt)
+    ctx.fillStyle = info.hex;
+    ctx.fillRect(x, cardY + cardH - 7, CASE_CARD_W, 7);
+
+    // Nadirlik parıltısı (üstten aşağı hafif renk)
+    const glow = ctx.createLinearGradient(0, cardY + cardH - 46, 0, cardY + cardH);
+    glow.addColorStop(0, 'rgba(0,0,0,0)');
+    glow.addColorStop(1, info.hex + '55');
+    ctx.fillStyle = glow;
+    ctx.fillRect(x, cardY + cardH - 46, CASE_CARD_W, 46);
+
+    // Çerçeve
+    ctx.strokeStyle = isWinner ? '#ffffff' : 'rgba(255,255,255,0.10)';
+    ctx.lineWidth = isWinner ? 3 : 1;
+    ctx.strokeRect(x + 0.5, cardY + 0.5, CASE_CARD_W - 1, cardH - 1);
+
+    // İsim
+    const lines = caseCardLines(item.label);
+    ctx.fillStyle = isWinner ? '#ffffff' : '#c8cdd4';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const startY = cardY + cardH / 2 - (lines.length - 1) * 11;
+    lines.forEach((ln, k) => {
+      ctx.font = `${k === 0 ? 'bold ' : ''}13px sans-serif`;
+      ctx.fillText(ln, x + CASE_CARD_W / 2, startY + k * 22);
+    });
+  }
+
+  // Kenar karartma (şerit sonsuz görünsün)
+  const fadeL = ctx.createLinearGradient(0, 0, 90, 0);
+  fadeL.addColorStop(0, 'rgba(21,24,29,0.95)');
+  fadeL.addColorStop(1, 'rgba(21,24,29,0)');
+  ctx.fillStyle = fadeL;
+  ctx.fillRect(0, cardY, 90, cardH);
+  const fadeR = ctx.createLinearGradient(W - 90, 0, W, 0);
+  fadeR.addColorStop(0, 'rgba(21,24,29,0)');
+  fadeR.addColorStop(1, 'rgba(21,24,29,0.95)');
+  ctx.fillStyle = fadeR;
+  ctx.fillRect(W - 90, cardY, 90, cardH);
+
+  // Orta işaretçi — isim okunabilsin diye sadece uçlarda kısa çizgi
+  ctx.strokeStyle = settled ? '#ffd700' : '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx, cardY - 6);
+  ctx.lineTo(cx, cardY + 18);
+  ctx.moveTo(cx, cardY + cardH - 18);
+  ctx.lineTo(cx, cardY + cardH + 6);
+  ctx.stroke();
+
+  // Üst ve alt oklar
+  ctx.fillStyle = settled ? '#ffd700' : '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(cx, cardY + 10); ctx.lineTo(cx - 9, cardY - 8); ctx.lineTo(cx + 9, cardY - 8);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(cx, cardY + cardH - 10); ctx.lineTo(cx - 9, cardY + cardH + 8); ctx.lineTo(cx + 9, cardY + cardH + 8);
+  ctx.closePath(); ctx.fill();
+}
+
+async function generateCaseGif(caseData, wonLabel, wonRarity) {
+  const W = 620, H = 220;
+  const reel = buildCaseReel(caseData, wonLabel, wonRarity);
+
   const encoder = new GIFEncoder(W, H, 'neuquant', false);
   encoder.setQuality(6);
   encoder.setRepeat(-1);
@@ -588,133 +683,26 @@ async function generateSlotGif(finalReels, resultType, delta, newBalance) {
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext('2d');
 
-  const ALL_SYMS = ['🍒','🍋','🍊','🍇','🔔','⭐','💎','7️⃣'];
-  const CELL = 108;
-  const GAP = 12;
-  const startX = Math.floor((W - 3 * CELL - 2 * GAP) / 2);
-  const cellY = 58;
+  // Kazanan kartın tam ortaya gelmesi için gereken kaydırma.
+  // Hafif bir sapma ekleyerek "tam ortada durmadı" hissi veriyoruz.
+  const jitter = (Math.random() - 0.5) * (CASE_CARD_W * 0.5);
+  const target = CASE_WIN_INDEX * CASE_SLOT + jitter;
 
-  // Frame at which each reel stops (0-indexed)
-  const STOP = [26, 36, 46];
-  const TOTAL = 60;
+  const FRAMES = 52;
+  for (let f = 0; f <= FRAMES; f++) {
+    const t = f / FRAMES;
+    const eased = 1 - Math.pow(1 - t, 4);   // hızlı başla, yavaş bitir
+    const scrollX = target * eased;
+    const settled = f >= FRAMES - 6;
 
-  // Spin offsets staggered for variety
-  const spinIdx = [0, 3, 5];
-
-  function drawFrame(f) {
-    // Background gradient
-    const grad = ctx.createLinearGradient(0, 0, 0, H);
-    grad.addColorStop(0, '#1a0a2e');
-    grad.addColorStop(1, '#0d0520');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, W, H);
-
-    // Decorative top stripe
-    ctx.fillStyle = '#ffd700';
-    ctx.fillRect(0, 0, W, 4);
-    ctx.fillRect(0, H - 4, W, 4);
-
-    // Header
-    ctx.font = 'bold 24px "NotoEmoji", sans-serif';
-    ctx.fillStyle = '#ffd700';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.shadowColor = '#ff8800';
-    ctx.shadowBlur = 10;
-    ctx.fillText('🎰  SLOT MAKİNESİ', W / 2, 28);
-    ctx.shadowBlur = 0;
-
-    for (let r = 0; r < 3; r++) {
-      const x = startX + r * (CELL + GAP);
-      const stopped = f >= STOP[r];
-
-      if (!stopped && f % 2 === 0) {
-        spinIdx[r] = (spinIdx[r] + 1) % ALL_SYMS.length;
-      }
-
-      const sym = stopped ? finalReels[r] : ALL_SYMS[spinIdx[r]];
-
-      // Cell shadow
-      ctx.fillStyle = 'rgba(0,0,0,0.4)';
-      ctx.fillRect(x + 4, cellY + 4, CELL, CELL);
-
-      // Cell background
-      if (stopped) {
-        const cellGrad = ctx.createLinearGradient(x, cellY, x, cellY + CELL);
-        cellGrad.addColorStop(0, '#0a3060');
-        cellGrad.addColorStop(1, '#051a3a');
-        ctx.fillStyle = cellGrad;
-      } else {
-        ctx.fillStyle = '#1a1040';
-      }
-      ctx.fillRect(x, cellY, CELL, CELL);
-
-      // Border
-      ctx.strokeStyle = stopped ? '#ffd700' : '#553388';
-      ctx.lineWidth = stopped ? 3 : 1.5;
-      ctx.strokeRect(x, cellY, CELL, CELL);
-
-      // Inner highlight line (top) for stopped reels
-      if (stopped) {
-        ctx.strokeStyle = 'rgba(255,255,255,0.3)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(x + 4, cellY + 4);
-        ctx.lineTo(x + CELL - 4, cellY + 4);
-        ctx.stroke();
-      }
-
-      // Symbol
-      ctx.font = '62px "NotoEmoji", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#ffffff';
-      ctx.shadowColor = stopped ? 'rgba(255,215,0,0.5)' : 'transparent';
-      ctx.shadowBlur = stopped ? 8 : 0;
-      ctx.fillText(sym, x + CELL / 2, cellY + CELL / 2 + 2);
-      ctx.shadowBlur = 0;
-    }
-
-    // Win overlay flash (blink on triple win)
-    if (resultType === 'triple' && f >= STOP[2] && f % 6 < 3) {
-      ctx.fillStyle = 'rgba(255, 215, 0, 0.07)';
-      ctx.fillRect(0, 0, W, H);
-    }
-
-    // Result text (after all reels stopped)
-    if (f >= STOP[2]) {
-      let resultText, resultColor;
-      if (resultType === 'triple') {
-        resultText = `🎉  +${delta} 🪙  ›  Bakiye: ${newBalance} 🪙`;
-        resultColor = '#00ee88';
-      } else if (resultType === 'pair') {
-        resultText = `🤝  Para iade  ›  Bakiye: ${newBalance} 🪙`;
-        resultColor = '#ffdd44';
-      } else {
-        resultText = `💸  -${Math.abs(delta)} 🪙  ›  Bakiye: ${newBalance} 🪙`;
-        resultColor = '#ff5555';
-      }
-      ctx.font = 'bold 19px "NotoEmoji", sans-serif';
-      ctx.fillStyle = resultColor;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.shadowColor = resultColor;
-      ctx.shadowBlur = 6;
-      ctx.fillText(resultText, W / 2, cellY + CELL + 26);
-      ctx.shadowBlur = 0;
-    }
-  }
-
-  for (let f = 0; f < TOTAL; f++) {
     let delay;
-    if (f < STOP[0])        delay = 55;
-    else if (f < STOP[1])   delay = 60;
-    else if (f < STOP[2])   delay = 65;
-    else if (f === TOTAL - 1) delay = 2500;
-    else                    delay = 80;
+    if (t < 0.55)      delay = 35;
+    else if (t < 0.8)  delay = 35 + Math.round(120 * ((t - 0.55) / 0.25));
+    else               delay = 155 + Math.round(180 * ((t - 0.8) / 0.2));
+    if (f === FRAMES)  delay = 3000;
 
     encoder.setDelay(delay);
-    drawFrame(f);
+    drawCaseFrame(ctx, reel, scrollX, W, H, settled);
     encoder.addFrame(ctx);
   }
 
@@ -736,13 +724,13 @@ function saveInventory() {
 }
 
 const RARITY_INFO = {
-  consumer:   { label: "Consumer Grade",   color: "⬜", coinMin: 3,     coinMax: 8      },
-  industrial: { label: "Industrial Grade", color: "🟦", coinMin: 10,    coinMax: 30     },
-  milspec:    { label: "Mil-Spec",          color: "🟪", coinMin: 40,    coinMax: 120    },
-  restricted: { label: "Restricted",        color: "🔵", coinMin: 200,   coinMax: 600    },
-  classified: { label: "Classified",        color: "🩷", coinMin: 1000,  coinMax: 3000   },
-  covert:     { label: "Covert",            color: "🔴", coinMin: 4000,  coinMax: 12000  },
-  knife:      { label: "★ Contraband",      color: "🟡", coinMin: 15000, coinMax: 50000  },
+  consumer:   { label: "Consumer Grade",   color: "⬜", hex: "#b0c3d9" },
+  industrial: { label: "Industrial Grade", color: "🟦", hex: "#5e98d9" },
+  milspec:    { label: "Mil-Spec",          color: "🟪", hex: "#8847ff" },
+  restricted: { label: "Restricted",        color: "🔵", hex: "#4b69ff" },
+  classified: { label: "Classified",        color: "🩷", hex: "#d32ce6" },
+  covert:     { label: "Covert",            color: "🔴", hex: "#eb4b4b" },
+  knife:      { label: "★ Contraband",      color: "🟡", hex: "#ffd700" },
 };
 
 const RARITY_WEIGHTS = [
@@ -755,113 +743,6 @@ const RARITY_WEIGHTS = [
   { rarity: "knife",      w: 2    },
 ];
 
-const COIN_RATE = 100;
-
-const CONDITION_COIN_MULT = { FN: 1.00, MW: 0.55, FT: 0.28, WW: 0.18, BS: 0.12 };
-
-const SKIN_PRICES = {
-  // Recoil Case
-  "MP9 | Rose Iron": 0.05, "MAC-10 | Allure": 0.06, "P250 | Vino Primo": 0.04,
-  "Nova | Toy Soldier": 0.05, "Sawed-Off | Amber Fade": 0.05,
-  "CZ75-Auto | Distressed": 0.08, "UMP-45 | Roadblock": 0.09,
-  "Tec-9 | Decimator": 0.07, "FAMAS | Meow 36": 0.07, "MP5-SD | Desert Storm": 0.08,
-  "SSG 08 | Parallax": 0.50, "Glock-18 | Winterized": 0.30,
-  "Desert Eagle | Trigger Discipline": 1.50, "AK-47 | Ice Coaled": 0.60,
-  "M4A4 | 龍王 (Dragon King)": 3.00, "Five-SeveN | Scrawl": 0.25, "M4A1-S | Restless": 0.40,
-  "Galil AR | Connexion": 1.00, "AWP | Chromatic Aberration": 3.00,
-  "MP9 | Starlight Protector": 2.00, "FAMAS | Meltdown": 1.00, "USP-S | Ticket to Hell": 8.00,
-  "AK-47 | Head Shot": 45.00, "M4A1-S | Emphorosaur-S": 55.00,
-  "Desert Eagle | Blue Ply": 15.00, "M4A4 | Poly Mag": 12.00,
-  "AK-47 | Baroque Purple": 120.00, "M4A4 | Recoil": 90.00,
-
-  // Revolution Case
-  "MAC-10 | Whitefish": 0.04, "UMP-45 | Wild Child": 0.05, "P250 | Vanguard": 0.04,
-  "Sawed-Off | Spirit Board": 0.05, "P90 | Maze Solver": 0.06,
-  "MP9 | Featherweight": 0.08, "Nova | Windblown": 0.06, "Tec-9 | Rebel": 0.07,
-  "XM1014 | Iridescent": 0.06, "MP5-SD | Liquidation": 0.07,
-  "Five-SeveN | Hybrid": 0.40, "M249 | Downtown": 0.20, "AUG | Momentum": 0.35,
-  "MP7 | Abyssal Apparition": 0.30, "MAC-10 | Light Box": 0.25,
-  "P90 | Neoqueen": 1.50, "SSG 08 | Skull Cracker": 0.35,
-  "Glock-18 | Umbral Rabbit": 3.00, "FAMAS | Eye of Athena": 1.50,
-  "M4A4 | Etch Lord": 8.00, "AK-47 | Inheritance": 5.00,
-  "Desert Eagle | Printstream": 25.00,
-  "M4A1-S | Blackwater": 25.00, "MP9 | Hydra": 6.00,
-  "M4A4 | Temukau": 70.00,
-
-  // Kilowatt Case
-  "CZ75-Auto | Capacitor": 0.05, "P2000 | Elevate": 0.04, "MP9 | Bioleak": 0.05,
-  "Sawed-Off | Devourer": 0.05, "MAC-10 | Graven": 0.05,
-  "Tec-9 | Slag": 0.07, "XM1014 | Zombie Offensive": 0.06, "Nova | Dark Sigil": 0.07,
-  "UMP-45 | Primal Saber": 0.08, "P90 | Vent Rush": 0.07,
-  "Glock-18 | Block-18": 0.50, "AUG | Flux": 0.30, "MP5-SD | Condition Zero": 0.35,
-  "M249 | Warbird": 0.25, "FAMAS | Rapid Eye Movement": 0.40, "SSG 08 | Dezastre": 0.40,
-  "AWP | Chrome Cannon": 4.00, "MP7 | Guerrilla": 1.50,
-  "M4A1-S | Jawbreaker": 5.00, "AK-47 | Leet Museo": 6.00, "USP-S | Stainless": 3.00,
-  "M4A1-S | Mecha Industries": 30.00, "AK-47 | Violet Murano": 20.00,
-  "M4A1-S | Stratocat": 90.00,
-
-  // Gamma 2 Case
-  "PP-Bizon | Jungle Slipstream": 0.04, "Dual Berettas | Cyanospatter": 0.05,
-  "MP9 | Avalanche": 0.05, "Nova | Predator": 0.05, "P250 | Wingshot": 0.04,
-  "FAMAS | Djinn": 0.08, "XM1014 | Entombed": 0.06,
-  "Tec-9 | Re-Entry": 0.07, "MAC-10 | Heat": 0.07,
-  "M4A4 | Buzz Kill": 0.80, "USP-S | Para Green": 0.50, "SSG 08 | Ghost Crusader": 0.40,
-  "Glock-18 | Wasteland Rebel": 1.00, "AK-47 | Neon Revolution": 1.50,
-  "M4A1-S | Flashback": 0.60, "FAMAS | Valence": 0.35,
-  "Desert Eagle | Oxide Blaze": 2.00, "M4A4 | The Coalition": 2.50,
-  "AK-47 | Frontside Misty": 3.00, "Galil AR | Stone Cold": 1.50,
-  "AWP | Phobos": 3.50, "CZ75-Auto | Chalice": 40.00,
-  "AK-47 | Wasteland Rebel": 10.00, "M4A1-S | Hyper Beast": 25.00,
-  "Dual Berettas | Retribution": 5.00,
-  "AK-47 | Neon Rider": 55.00, "M4A4 | Neo-Noir": 45.00,
-
-  // Dreams & Nightmares Case
-  "Dual Berettas | Melondrama": 0.05, "MP5-SD | Necro Jr.": 0.05,
-  "UMP-45 | Oscillator": 0.05, "MAC-10 | Ensnared": 0.05, "Nova | Bloomstick": 0.04,
-  "P250 | Visions": 0.07, "CZ75-Auto | Emerald Quartz": 0.08,
-  "Glock-18 | Night": 0.07, "FAMAS | Doomkitty": 0.07, "Tec-9 | Bamboozle": 0.07,
-  "MP7 | Neon Ply": 0.35, "M4A4 | Tooth Fairy": 0.80, "USP-S | Monster Mashup": 0.50,
-  "AK-47 | Phantom Disruptor": 0.60, "M4A1-S | Night Terror": 0.80, "Galil AR | Akoben": 0.30,
-  "AWP | No Pray No Spray": 3.00, "M4A1-S | Darkness Falls": 4.00,
-  "AK-47 | Legion of Anubis": 5.00,
-  "AK-47 | Nightwish": 8.00, "M4A4 | Spider Lily": 18.00,
-  "AK-47 | X-Ray": 150.00,
-
-  // Chroma 2 Case
-  "Five-SeveN | Violent Daimyo": 0.05, "MP7 | Gunsmoke": 0.06,
-  "P2000 | Panther": 0.05, "P250 | See Ya Later": 0.05, "Sawed-Off | Snake Camo": 0.04,
-  "AUG | Aristocrat": 0.08, "MAC-10 | Neon Rider": 0.09, "Nova | Antique": 0.07,
-  "Tec-9 | Titanium Bit": 0.07, "XM1014 | Red Python": 0.08,
-  "M4A4 | Radiation Hazard": 0.50, "P90 | Shallow Grave": 0.35,
-  "AK-47 | Carbone Fiber": 0.40, "Desert Eagle | Bronze Deco": 0.60,
-  "USP-S | Torque": 0.50, "Galil AR | Eco": 0.30, "CZ75-Auto | Imprint": 0.35,
-  "AK-47 | Elite Build": 2.50, "M4A1-S | Icarus Fell": 3.00, "SG 553 | Cyrex": 2.50,
-  "Glock-18 | Catacombs": 1.50, "AWP | Pit Viper": 4.00,
-  "M4A1-S | Bright Water": 10.00, "Galil AR | Crimson Tsunami": 8.00,
-  "AK-47 | Hydroponic": 45.00, "M4A4 | Desolate Space": 40.00,
-
-  // Cobblestone Souvenir Package
-  "PP-Bizon | Sand Dashed": 0.04, "P250 | Valence": 0.05,
-  "Desert Eagle | Cobalt Disruption": 0.10, "CZ75-Auto | Army Mesh": 0.05,
-  "XM1014 | Grassland": 0.07, "MP7 | Armor Core": 0.08, "Galil AR | Shattered": 0.07,
-  "M249 | System Lock": 0.08, "SG 553 | Pulse": 0.07,
-  "P2000 | Pathfinder": 0.40, "FAMAS | Spitfire": 0.35,
-  "Glock-18 | Bunsen Burner": 0.40, "P90 | Trigon": 0.50,
-  "M4A4 | Faded Zebra": 2.00, "AK-47 | Safari Mesh": 1.00,
-  "MP7 | Forest DDPAT": 0.80, "USP-S | Forest Leaves": 1.50, "SSG 08 | Abyss": 1.50,
-  "M4A1-S | Master Piece": 250.00, "P90 | Death by Kitty": 10.00,
-  "M4A4 | Howl": 2000.00,
-
-  // Knives
-  "★ Bayonet": 130, "★ Flip Knife": 130, "★ Gut Knife": 90,
-  "★ Karambit": 400, "★ M9 Bayonet": 200, "★ Huntsman Knife": 120,
-  "★ Falchion Knife": 100, "★ Shadow Daggers": 80, "★ Bowie Knife": 100,
-  "★ Butterfly Knife": 350, "★ Talon Knife": 180, "★ Navaja Knife": 80,
-  "★ Stiletto Knife": 100, "★ Ursus Knife": 110, "★ Classic Knife": 110,
-  "★ Paracord Knife": 90, "★ Survival Knife": 90, "★ Nomad Knife": 100,
-  "★ Skeleton Knife": 150, "★ Kukri Knife": 120,
-  "★ AWP | Dragon Lore": 1500,
-};
 
 function rollRarity() {
   const total = RARITY_WEIGHTS.reduce((s, x) => s + x.w, 0);
@@ -894,7 +775,6 @@ function rollCondition() {
 const CASES = {
   "recoil": {
     name: "Recoil Case",
-    cost: 280,
     skins: {
       consumer:   ["MP9 | Rose Iron", "MAC-10 | Allure", "P250 | Vino Primo", "Nova | Toy Soldier", "Sawed-Off | Amber Fade"],
       industrial: ["CZ75-Auto | Distressed", "UMP-45 | Roadblock", "Tec-9 | Decimator", "FAMAS | Meow 36", "MP5-SD | Desert Storm"],
@@ -907,7 +787,6 @@ const CASES = {
   },
   "revolution": {
     name: "Revolution Case",
-    cost: 275,
     skins: {
       consumer:   ["MAC-10 | Whitefish", "UMP-45 | Wild Child", "P250 | Vanguard", "Sawed-Off | Spirit Board", "P90 | Maze Solver"],
       industrial: ["MP9 | Featherweight", "Nova | Windblown", "Tec-9 | Rebel", "XM1014 | Iridescent", "MP5-SD | Liquidation"],
@@ -920,7 +799,6 @@ const CASES = {
   },
   "kilowatt": {
     name: "Kilowatt Case",
-    cost: 400,
     skins: {
       consumer:   ["CZ75-Auto | Capacitor", "P2000 | Elevate", "MP9 | Bioleak", "Sawed-Off | Devourer", "MAC-10 | Graven"],
       industrial: ["Tec-9 | Slag", "XM1014 | Zombie Offensive", "Nova | Dark Sigil", "UMP-45 | Primal Saber", "P90 | Vent Rush"],
@@ -933,7 +811,6 @@ const CASES = {
   },
   "gamma2": {
     name: "Gamma 2 Case",
-    cost: 300,
     skins: {
       consumer:   ["PP-Bizon | Jungle Slipstream", "Dual Berettas | Cyanospatter", "MP9 | Avalanche", "Nova | Predator", "P250 | Wingshot"],
       industrial: ["FAMAS | Djinn", "XM1014 | Entombed", "Tec-9 | Re-Entry", "MAC-10 | Heat", "MP9 | Featherweight"],
@@ -946,7 +823,6 @@ const CASES = {
   },
   "dreams": {
     name: "Dreams & Nightmares Case",
-    cost: 300,
     skins: {
       consumer:   ["Dual Berettas | Melondrama", "MP5-SD | Necro Jr.", "UMP-45 | Oscillator", "MAC-10 | Ensnared", "Nova | Bloomstick"],
       industrial: ["P250 | Visions", "CZ75-Auto | Emerald Quartz", "Glock-18 | Night", "FAMAS | Doomkitty", "Tec-9 | Bamboozle"],
@@ -959,7 +835,6 @@ const CASES = {
   },
   "chroma": {
     name: "Chroma 2 Case",
-    cost: 285,
     skins: {
       consumer:   ["Five-SeveN | Violent Daimyo", "MP7 | Gunsmoke", "P2000 | Panther", "P250 | See Ya Later", "Sawed-Off | Snake Camo"],
       industrial: ["AUG | Aristocrat", "MAC-10 | Neon Rider", "Nova | Antique", "Tec-9 | Titanium Bit", "XM1014 | Red Python"],
@@ -972,7 +847,6 @@ const CASES = {
   },
   "cobblestone": {
     name: "Cobblestone Souvenir Package",
-    cost: 1000,
     skins: {
       consumer:   ["PP-Bizon | Sand Dashed", "P250 | Valence", "Five-SeveN | Violent Daimyo", "Desert Eagle | Cobalt Disruption", "CZ75-Auto | Army Mesh"],
       industrial: ["XM1014 | Grassland", "MP7 | Armor Core", "Galil AR | Shattered", "M249 | System Lock", "SG 553 | Pulse"],
@@ -992,94 +866,10 @@ function addToInventory(userId, username, item) {
   saveInventory();
 }
 
-// item.name = "StatTrak™ AK-47 | Ice Coaled (FN)"
-function calcItemPrice(item) {
-  const isSt = item.name.startsWith('StatTrak™ ');
-  const nameNoSt = isSt ? item.name.slice('StatTrak™ '.length) : item.name;
-  const condMatch = nameNoSt.match(/\((\w+)\)$/);
-  const condShort = condMatch ? condMatch[1] : 'FT';
-  const skinName = nameNoSt.replace(/\s*\(\w+\)$/, '');
-  const basePrice = SKIN_PRICES[skinName];
-  const info = RARITY_INFO[item.rarity] || RARITY_INFO.milspec;
-  let coins;
-  if (basePrice !== undefined) {
-    const condMult = CONDITION_COIN_MULT[condShort] ?? 0.28;
-    coins = Math.max(info.coinMin, Math.round(basePrice * condMult * COIN_RATE));
-  } else {
-    coins = Math.round((info.coinMin + info.coinMax) / 2);
-  }
-  return isSt ? Math.floor(coins * 1.5) : coins;
-}
 
 // Bekleyen takas teklifleri: tradeId → { senderId, targetId, senderItem, targetItem, senderIdx, targetIdx, msgId, timeout }
 const pendingTrades = new Map();
 let tradeIdCounter = 0;
-
-/* =========================
-   BLACKJACK
-========================= */
-const bjGames = new Map();
-
-function bjDeck() {
-  const suits = ["♠", "♥", "♦", "♣"];
-  const faces = ["2","3","4","5","6","7","8","9","10","J","Q","K","A"];
-  const deck = [];
-  for (const s of suits) for (const f of faces) deck.push(f + s);
-  for (let i = deck.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [deck[i], deck[j]] = [deck[j], deck[i]];
-  }
-  return deck;
-}
-
-function bjCardVal(card) {
-  const f = card.slice(0, -1);
-  if (f === "A") return 11;
-  if (["J","Q","K"].includes(f)) return 10;
-  return parseInt(f);
-}
-
-function bjHandVal(hand) {
-  let val = hand.reduce((s, c) => s + bjCardVal(c), 0);
-  let aces = hand.filter((c) => c.slice(0, -1) === "A").length;
-  while (val > 21 && aces > 0) { val -= 10; aces--; }
-  return val;
-}
-
-function bjShowHand(hand, hideSecond = false) {
-  if (hideSecond) return `${hand[0]} ??`;
-  return `${hand.join(" ")} **(${bjHandVal(hand)})**`;
-}
-
-function bjDealerPlay(game) {
-  while (bjHandVal(game.dealerHand) < 17) game.dealerHand.push(game.deck.pop());
-}
-
-function bjResolve(game) {
-  const pv = bjHandVal(game.playerHand);
-  const dv = bjHandVal(game.dealerHand);
-  const bal = getBalance(game.userId);
-  if (pv > 21) {
-    setBalance(game.userId, bal - game.bet);
-    return `bust! kaybettin -${game.bet} 🪙`;
-  }
-  if (dv > 21 || pv > dv) {
-    setBalance(game.userId, bal + game.bet);
-    return `kazandın +${game.bet} 🪙`;
-  }
-  if (pv < dv) {
-    setBalance(game.userId, bal - game.bet);
-    return `kaybettin -${game.bet} 🪙`;
-  }
-  return "berabere, para iade";
-}
-
-function bjButtons(disabled = false) {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('bj_hit').setLabel('Kart Çek ⬆️').setStyle(ButtonStyle.Primary).setDisabled(disabled),
-    new ButtonBuilder().setCustomId('bj_stand').setLabel('Dur 🛑').setStyle(ButtonStyle.Danger).setDisabled(disabled)
-  );
-}
 
 /* =========================
    KELİME OYUNU
@@ -1681,24 +1471,6 @@ const SLASH_COMMANDS = [
   { name: 'atla', description: 'Mevcut şarkıyı atla' },
   { name: 'kuyruk', description: 'Müzik kuyruğunu göster' },
   { name: 'çık', description: 'Ses kanalından çık' },
-  { name: 'bakiye', description: 'Para bakiyeni gör' },
-  { name: 'bonus', description: 'Günlük bonus al (500 🪙)' },
-  { name: 'ver', description: 'Birine para gönder', options: [
-    { name: 'kişi', description: 'Kişi', type: ApplicationCommandOptionType.User, required: true },
-    { name: 'miktar', description: 'Miktar', type: ApplicationCommandOptionType.Integer, required: true, minValue: 1 }
-  ]},
-  { name: 'sıralama', description: 'Para sıralaması' },
-  { name: 'zar', description: 'Zar at', options: [{ name: 'miktar', description: 'Bahis (sayı veya hepsi)', type: ApplicationCommandOptionType.String, required: true }] },
-  { name: 'tura', description: 'Yazı tura', options: [
-    { name: 'miktar', description: 'Bahis', type: ApplicationCommandOptionType.String, required: true },
-    { name: 'seçim', description: 'Yazı veya tura', type: ApplicationCommandOptionType.String, required: true, choices: [{ name: 'Yazı', value: 'yazı' }, { name: 'Tura', value: 'tura' }] }
-  ]},
-  { name: 'tkm', description: 'Taş kağıt makas', options: [
-    { name: 'miktar', description: 'Bahis', type: ApplicationCommandOptionType.String, required: true },
-    { name: 'seçim', description: 'Seçim', type: ApplicationCommandOptionType.String, required: true, choices: [{ name: 'Taş', value: 'taş' }, { name: 'Kağıt', value: 'kağıt' }, { name: 'Makas', value: 'makas' }] }
-  ]},
-  { name: 'bj', description: 'Blackjack oyna', options: [{ name: 'miktar', description: 'Bahis', type: ApplicationCommandOptionType.String, required: true }] },
-  { name: 'slot', description: 'Slot makinesi', options: [{ name: 'miktar', description: 'Bahis', type: ApplicationCommandOptionType.String, required: true }] },
   { name: 'tahmin', description: 'Sayı tahmin oyunu başlat' },
   { name: 'kelime', description: 'Kelime oyunu başlat' },
   { name: 'kelimeson', description: 'Kelime oyununu bitir' },
@@ -1710,15 +1482,11 @@ const SLASH_COMMANDS = [
     { name: 'Cobblestone Package', value: 'cobblestone' }
   ]}]},
   { name: 'envanter', description: 'CS2 envanterini gör', options: [{ name: 'kişi', description: 'Kullanıcı (boş = kendin)', type: ApplicationCommandOptionType.User, required: false }] },
-  { name: 'sat', description: 'Envanterdeki bir itemi coin karşılığı sat', options: [
-    { name: 'numara', description: 'Envanter numarası (/envanter ile gör)', type: ApplicationCommandOptionType.Integer, required: true, minValue: 1 }
-  ]},
   { name: 'takas', description: 'Başka bir kullanıcıyla item takası yap', options: [
     { name: 'kişi', description: 'Takas yapılacak kişi', type: ApplicationCommandOptionType.User, required: true },
     { name: 'ver', description: 'Kendi envanter numaranı ver (0 = sadece ver, takas alma)', type: ApplicationCommandOptionType.Integer, required: true, minValue: 0 },
     { name: 'al', description: 'Karşının envanter numarası (0 = sadece ver, karşılık alma)', type: ApplicationCommandOptionType.Integer, required: false, minValue: 1 },
   ]},
-  { name: 'ai', description: 'Yapay zeka ile konuş', options: [{ name: 'mesaj', description: 'Mesajın', type: ApplicationCommandOptionType.String, required: false }] },
   { name: 'hafıza', description: 'Eski bir mesajı hatırla' },
   { name: 'gökhan', description: "Gökhan Roblox'ta mı?" },
   { name: 'roblox', description: 'Roblox oyun durumu' },
@@ -1933,8 +1701,7 @@ client.once("ready", async () => {
   setInterval(checkBirthdays, 60 * 60 * 1000);
   setTimeout(checkBirthdays, 10 * 1000);
 
-  const [savedEconomy, savedInventory, savedBirthdays, savedBdayRun, savedGuildConfig, savedSeed, savedRoleMenus, savedBdaySent] = await Promise.all([
-    redisGet("economy"),
+  const [savedInventory, savedBirthdays, savedBdayRun, savedGuildConfig, savedSeed, savedRoleMenus, savedBdaySent] = await Promise.all([
     redisGet("inventory"),
     redisGet("birthdays"),
     redisGet("birthdayLastRun"),
@@ -1961,12 +1728,6 @@ client.once("ready", async () => {
   if (savedRoleMenus) {
     roleMenus = savedRoleMenus;
     console.log(`[ROLLER] ${Object.keys(roleMenus).length} rol menüsü yüklendi`);
-  }
-  if (savedEconomy) {
-    for (const [k, v] of Object.entries(savedEconomy)) balances.set(k, Number(v));
-    console.log(`[EKONOMİ] ${balances.size} kullanıcı Redis'ten yüklendi`);
-  } else {
-    console.log(`[EKONOMİ] Redis'te veri yok, sıfırdan başlıyor`);
   }
   if (savedInventory) {
     inventory = savedInventory;
@@ -2081,30 +1842,6 @@ client.on('interactionCreate', async (interaction) => {
     return;
   }
 
-  // Blackjack butonu
-  if (interaction.isButton()) {
-    if (interaction.customId !== 'bj_hit' && interaction.customId !== 'bj_stand') return;
-    const game = bjGames.get(interaction.user.id);
-    if (!game) { await interaction.reply({ content: 'Aktif oyunun yok.', flags: 64 }); return; }
-
-    if (interaction.customId === 'bj_hit') {
-      game.playerHand.push(game.deck.pop());
-      if (bjHandVal(game.playerHand) > 21) {
-        bjGames.delete(interaction.user.id);
-        setBalance(game.userId, getBalance(game.userId) - game.bet);
-        await interaction.update({ content: `Sen: ${bjShowHand(game.playerHand)}\nDealer: ${bjShowHand(game.dealerHand)}\nBUST! -${game.bet} 🪙 | Bakiye: ${getBalance(game.userId)} 🪙`, components: [bjButtons(true)] });
-      } else {
-        await interaction.update({ content: `Sen: ${bjShowHand(game.playerHand)}\nDealer: ${bjShowHand(game.dealerHand, true)}\nBahis: ${game.bet} 🪙`, components: [bjButtons()] });
-      }
-    } else {
-      bjDealerPlay(game);
-      const result = bjResolve(game);
-      bjGames.delete(interaction.user.id);
-      await interaction.update({ content: `Sen: ${bjShowHand(game.playerHand)}\nDealer: ${bjShowHand(game.dealerHand)}\n${result} | Bakiye: ${getBalance(game.userId)} 🪙`, components: [bjButtons(true)] });
-    }
-    return;
-  }
-
   if (!interaction.isChatInputCommand()) return;
   const cmd = interaction.commandName;
 
@@ -2201,161 +1938,6 @@ client.on('interactionCreate', async (interaction) => {
     return;
   }
 
-  // === EKONOMİ ===
-  if (cmd === 'bakiye') {
-    await interaction.reply(`bakiyen: **${getBalance(interaction.user.id)}** 🪙`);
-    return;
-  }
-
-  if (cmd === 'bonus') {
-    const now = Date.now();
-    const last = lastBonus.get(interaction.user.id) || 0;
-    if (now - last < BONUS_COOLDOWN) {
-      const kalan = BONUS_COOLDOWN - (now - last);
-      await interaction.reply(`bonus zaten alındı. kalan: ${formatDuration(kalan)}`);
-      return;
-    }
-    lastBonus.set(interaction.user.id, now);
-    setBalance(interaction.user.id, getBalance(interaction.user.id) + BONUS_AMOUNT);
-    await interaction.reply(`günlük bonus +${BONUS_AMOUNT} 🪙 | Bakiye: ${getBalance(interaction.user.id)} 🪙`);
-    return;
-  }
-
-  if (cmd === 'ver') {
-    const target = interaction.options.getUser('kişi');
-    const amount = interaction.options.getInteger('miktar');
-    if (target.id === interaction.user.id || target.bot) { await interaction.reply('Geçersiz hedef.'); return; }
-    const bal = getBalance(interaction.user.id);
-    if (amount > bal) { await interaction.reply(`yetersiz bakiye! Bakiyen: ${bal} 🪙`); return; }
-    setBalance(interaction.user.id, bal - amount);
-    setBalance(target.id, getBalance(target.id) + amount);
-    await interaction.reply(`${target.username}'a **${amount}** 🪙 gönderildi`);
-    return;
-  }
-
-  if (cmd === 'sıralama') {
-    await interaction.deferReply();
-    const sorted = [...balances.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
-    if (sorted.length === 0) { await interaction.editReply('henüz bakiye kaydı yok'); return; }
-    const medals = ['🥇','🥈','🥉'];
-    const lines = await Promise.all(sorted.map(async ([uid, bal], i) => {
-      let name;
-      try { const u = await client.users.fetch(uid); name = u.username; } catch { name = uid; }
-      return `${medals[i] || `${i+1}.`} **${name}** — ${bal} 🪙`;
-    }));
-    await interaction.editReply('**para sıralaması:**\n' + lines.join('\n'));
-    return;
-  }
-
-  // === OYUNLAR ===
-  if (cmd === 'zar') {
-    const bet = parseBet(interaction.options.getString('miktar'), interaction.user.id);
-    if (!bet) { await interaction.reply(`geçersiz miktar. bakiyen: ${getBalance(interaction.user.id)} 🪙`); return; }
-    const ur = Math.floor(Math.random() * 6) + 1;
-    const br = Math.floor(Math.random() * 6) + 1;
-    const bal = getBalance(interaction.user.id);
-    let result;
-    if (ur > br) { setBalance(interaction.user.id, bal + bet); result = `kazandın +${bet} 🪙`; }
-    else if (ur < br) { setBalance(interaction.user.id, bal - bet); result = `kaybettin -${bet} 🪙`; }
-    else result = 'berabere, para iade';
-    await interaction.reply(`Sen: **${ur}** | Ben: **${br}** — ${result} | Bakiye: ${getBalance(interaction.user.id)} 🪙`);
-    return;
-  }
-
-  if (cmd === 'tura') {
-    const bet = parseBet(interaction.options.getString('miktar'), interaction.user.id);
-    const choice = interaction.options.getString('seçim');
-    if (!bet) { await interaction.reply(`geçersiz miktar. bakiyen: ${getBalance(interaction.user.id)} 🪙`); return; }
-    const result = Math.random() < 0.5 ? 'yazı' : 'tura';
-    const bal = getBalance(interaction.user.id);
-    if (result === choice) {
-      setBalance(interaction.user.id, bal + bet);
-      await interaction.reply(`**${result}** — kazandın +${bet} 🪙 | Bakiye: ${getBalance(interaction.user.id)} 🪙`);
-    } else {
-      setBalance(interaction.user.id, bal - bet);
-      await interaction.reply(`**${result}** — kaybettin -${bet} 🪙 | Bakiye: ${getBalance(interaction.user.id)} 🪙`);
-    }
-    return;
-  }
-
-  if (cmd === 'tkm') {
-    const bet = parseBet(interaction.options.getString('miktar'), interaction.user.id);
-    const choice = foldTR(interaction.options.getString('seçim'));
-    if (!bet) { await interaction.reply(`geçersiz miktar. bakiyen: ${getBalance(interaction.user.id)} 🪙`); return; }
-    const names = { tas: 'taş', kagit: 'kağıt', makas: 'makas' };
-    const beats = { tas: 'makas', kagit: 'tas', makas: 'kagit' };
-    const options = ['tas', 'kagit', 'makas'];
-    const bot = options[Math.floor(Math.random() * 3)];
-    const bal = getBalance(interaction.user.id);
-    let result;
-    if (choice === bot) result = 'berabere, para iade';
-    else if (beats[choice] === bot) { setBalance(interaction.user.id, bal + bet); result = `kazandın +${bet} 🪙`; }
-    else { setBalance(interaction.user.id, bal - bet); result = `kaybettin -${bet} 🪙`; }
-    await interaction.reply(`Sen: **${names[choice] || choice}** | Ben: **${names[bot]}** — ${result} | Bakiye: ${getBalance(interaction.user.id)} 🪙`);
-    return;
-  }
-
-  if (cmd === 'bj') {
-    const bet = parseBet(interaction.options.getString('miktar'), interaction.user.id);
-    if (!bet) { await interaction.reply(`geçersiz miktar. bakiyen: ${getBalance(interaction.user.id)} 🪙`); return; }
-    const deck = bjDeck();
-    const playerHand = [deck.pop(), deck.pop()];
-    const dealerHand = [deck.pop(), deck.pop()];
-    if (bjHandVal(playerHand) === 21) {
-      bjDealerPlay({ dealerHand, deck });
-      const result = bjResolve({ playerHand, dealerHand, bet, userId: interaction.user.id });
-      await interaction.reply(`Sen: ${bjShowHand(playerHand)}\nDealer: ${bjShowHand(dealerHand)}\nBlackjack! ${result} | Bakiye: ${getBalance(interaction.user.id)} 🪙`);
-      return;
-    }
-    bjGames.set(interaction.user.id, { deck, playerHand, dealerHand, bet, userId: interaction.user.id });
-    await interaction.reply({ content: `Sen: ${bjShowHand(playerHand)}\nDealer: ${bjShowHand(dealerHand, true)}\nBahis: ${bet} 🪙`, components: [bjButtons()] });
-    return;
-  }
-
-  if (cmd === 'slot') {
-    const bet = parseBet(interaction.options.getString('miktar'), interaction.user.id);
-    if (!bet) { await interaction.reply(`geçersiz miktar. bakiyen: ${getBalance(interaction.user.id)} 🪙`); return; }
-    await interaction.deferReply();
-    const symbols = [
-      { e: '🍒', w: 30 }, { e: '🍋', w: 25 }, { e: '🍊', w: 20 },
-      { e: '🍇', w: 15 }, { e: '🔔', w: 6 }, { e: '⭐', w: 3 },
-      { e: '💎', w: 1 }, { e: '7️⃣', w: 1 },
-    ];
-    const totalW = symbols.reduce((s, x) => s + x.w, 0);
-    function spin() {
-      let r = Math.random() * totalW;
-      for (const s of symbols) { r -= s.w; if (r <= 0) return s.e; }
-      return symbols[0].e;
-    }
-    const reels = [spin(), spin(), spin()];
-    const bal = getBalance(interaction.user.id);
-    let resultType, delta, caption;
-    if (reels[0] === reels[1] && reels[1] === reels[2]) {
-      const mult = reels[0] === '💎' ? 20 : reels[0] === '7️⃣' ? 10 : reels[0] === '⭐' ? 5 : reels[0] === '🔔' ? 4 : 3;
-      delta = bet * mult - bet;
-      setBalance(interaction.user.id, bal + delta);
-      resultType = 'triple';
-      caption = `🎉 **Üçlü! x${mult}** — +${delta} 🪙 | Bakiye: ${getBalance(interaction.user.id)} 🪙`;
-    } else if (reels[0] === reels[1] || reels[1] === reels[2] || reels[0] === reels[2]) {
-      delta = 0;
-      resultType = 'pair';
-      caption = `🤝 **İkili** — para iade | Bakiye: ${getBalance(interaction.user.id)} 🪙`;
-    } else {
-      delta = -bet;
-      setBalance(interaction.user.id, bal - bet);
-      resultType = 'loss';
-      caption = `💸 **Kaybettin** — -${bet} 🪙 | Bakiye: ${getBalance(interaction.user.id)} 🪙`;
-    }
-    try {
-      const gif = await generateSlotGif(reels, resultType, delta, getBalance(interaction.user.id));
-      const att = new AttachmentBuilder(gif, { name: 'slot.gif' });
-      await interaction.editReply({ content: caption, files: [att] });
-    } catch (err) {
-      console.error('[SLOT GIF]', err);
-      await interaction.editReply(caption);
-    }
-    return;
-  }
 
   if (cmd === 'tahmin') {
     const num = Math.floor(Math.random() * 100) + 1;
@@ -2379,8 +1961,8 @@ client.on('interactionCreate', async (interaction) => {
 
   // === CS2 ===
   if (cmd === 'kasalar') {
-    const lines = Object.entries(CASES).map(([key, c]) => `**${c.name}** (\`/kasa ${key}\`) — ${c.cost} 🪙`);
-    await interaction.reply(`**CS2 Kasaları:**\n${lines.join('\n')}\n\nNadirlik: ⬜ %79.9 | 🟦 %16.0 | 🟪 %3.2 | 🔵 %0.64 | 🩷 %0.26 | 🔴 %0.064 | 🟡 %0.026`);
+    const lines = Object.entries(CASES).map(([key, c]) => `**${c.name}** — \`/kasa ${key}\``);
+    await interaction.reply(`**CS2 Kasaları** (hepsi bedava, sınırsız aç):\n${lines.join('\n')}\n\nNadirlik: ⬜ %79.9 | 🟦 %16.0 | 🟪 %3.2 | 🔵 %0.64 | 🩷 %0.26 | 🔴 %0.064 | 🟡 %0.026`);
     return;
   }
 
@@ -2388,9 +1970,8 @@ client.on('interactionCreate', async (interaction) => {
     const key = interaction.options.getString('tip');
     const caseData = CASES[key];
     if (!caseData) { await interaction.reply('Bilinmeyen kasa.'); return; }
-    const bal = getBalance(interaction.user.id);
-    if (bal < caseData.cost) { await interaction.reply(`yetersiz bakiye! Bu kasa ${caseData.cost} 🪙. Bakiyen: ${bal} 🪙`); return; }
-    setBalance(interaction.user.id, bal - caseData.cost);
+    await interaction.deferReply();
+
     const rarity = rollRarity();
     const skinPool = caseData.skins[rarity];
     const skin = skinPool[Math.floor(Math.random() * skinPool.length)];
@@ -2399,24 +1980,20 @@ client.on('interactionCreate', async (interaction) => {
     const stPrefix = isStatTrak ? 'StatTrak™ ' : '';
     const fullName = `${stPrefix}${skin} (${condition.short})`;
     const info = RARITY_INFO[rarity];
-    const basePrice = SKIN_PRICES[skin];
-    let coinReward;
-    if (basePrice !== undefined) {
-      const condMult = CONDITION_COIN_MULT[condition.short] ?? 0.28;
-      coinReward = Math.max(info.coinMin, Math.round(basePrice * condMult * COIN_RATE));
-    } else {
-      coinReward = info.coinMin + Math.floor(Math.random() * (info.coinMax - info.coinMin + 1));
+
+    addToInventory(interaction.user.id, interaction.user.username, { name: fullName, rarity, case: caseData.name, date: new Date().toISOString() });
+
+    const stNote = isStatTrak ? ' ✨ *StatTrak™*' : '';
+    const caption = `🎁 **${caseData.name}** açıldı!\n\n${info.color} **${info.label}**\n🔫 **${fullName}**${stNote}\n\n📦 Envantere eklendi — \`/envanter\``;
+
+    try {
+      const gif = await generateCaseGif(caseData, skin, rarity);
+      const att = new AttachmentBuilder(gif, { name: 'kasa.gif' });
+      await interaction.editReply({ content: caption, files: [att] });
+    } catch (err) {
+      console.error('[KASA GIF]', err);
+      await interaction.editReply(caption);
     }
-    if (isStatTrak) coinReward = Math.floor(coinReward * 1.5);
-    const savesToInventory = rarity !== 'consumer';
-    setBalance(interaction.user.id, getBalance(interaction.user.id) + coinReward);
-    if (savesToInventory) addToInventory(interaction.user.id, interaction.user.username, { name: fullName, rarity, case: caseData.name, date: new Date().toISOString() });
-    const rarityLabel = `${info.color} ${info.label}`;
-    const stNote = isStatTrak ? ' *(StatTrak™ +50%)*' : '';
-    const inventoryNote = savesToInventory
-      ? `\n📦 **Envantere eklendi!**${stNote} *(+${coinReward} 🪙 bonus)*`
-      : `\n🪙 Çok yaygın, otomatik satıldı: **+${coinReward} 🪙**`;
-    await interaction.reply(`🎰 **${caseData.name}** açıldı!\n\n${rarityLabel}\n🔫 **${fullName}**${inventoryNote}\n\nYeni bakiye: ${getBalance(interaction.user.id)} 🪙`);
     return;
   }
 
@@ -2445,23 +2022,6 @@ client.on('interactionCreate', async (interaction) => {
     return;
   }
 
-  if (cmd === 'sat') {
-    const num = interaction.options.getInteger('numara');
-    const inv = inventory[interaction.user.id];
-    if (!inv || inv.items.length === 0) { await interaction.reply({ content: 'Envanterin boş.', flags: 64 }); return; }
-    const rarityOrder = ['knife','covert','classified','restricted','milspec','consumer'];
-    const sorted = [...inv.items].map((item, origIdx) => ({ item, origIdx }))
-      .sort((a, b) => rarityOrder.indexOf(a.item.rarity) - rarityOrder.indexOf(b.item.rarity));
-    if (num > sorted.length) { await interaction.reply({ content: `Geçersiz numara. Envanterin ${sorted.length} item içeriyor.`, flags: 64 }); return; }
-    const { item, origIdx } = sorted[num - 1];
-    const coins = calcItemPrice(item);
-    inv.items.splice(origIdx, 1);
-    saveInventory();
-    setBalance(interaction.user.id, getBalance(interaction.user.id) + coins);
-    const info = RARITY_INFO[item.rarity] || RARITY_INFO.milspec;
-    await interaction.reply({ content: `${info.color} **${item.name}** satıldı: **+${coins} 🪙**\nYeni bakiye: ${getBalance(interaction.user.id)} 🪙`, flags: 64 });
-    return;
-  }
 
   if (cmd === 'takas') {
     const targetUser = interaction.options.getUser('kişi');
@@ -2542,14 +2102,6 @@ client.on('interactionCreate', async (interaction) => {
   }
 
   // === DİĞER ===
-  if (cmd === 'ai') {
-    await interaction.deferReply();
-    const query = interaction.options.getString('mesaj') || 'naber';
-    const recentHistory = await fetchRecentHistory(null, 8);
-    const out = await askGemini(query, false, recentHistory) || randomSentence() || 'hmm';
-    await interaction.editReply(out);
-    return;
-  }
 
   if (cmd === 'hafıza') {
     const usable = memory.filter(m => m.includes(': ') && m.length > 15 && m.length < 200);
@@ -2763,14 +2315,11 @@ client.on('interactionCreate', async (interaction) => {
   if (cmd === 'yardım') {
     await interaction.reply([
       '**komutlar:**',
-      '`/ai` — yapay zeka',
-      '`/bakiye` / `/bonus` — para',
-      '`/zar` / `/tura` / `/tkm` / `/bj` / `/slot` — oyunlar',
-      '`/ver` / `/sıralama` — ekonomi',
+      '`/kasalar` / `/kasa` / `/envanter` / `/takas` — CS2 (kasalar bedava)',
       '`/çal` / `/dur` / `/devam` / `/atla` / `/kuyruk` / `/çık` — müzik',
-      '`/kelime` / `/kelimeson` / `/tahmin` — sözel oyunlar',
+      '`/kelime` / `/kelimeson` / `/tahmin` — oyunlar',
+      '`/çark` — çark çevir',
       '`/doğumgünü` — doğum günü ekle/sil/liste',
-      '`/kasalar` / `/kasa` / `/envanter` / `/sat` / `/takas` — CS2',
       '`/hafıza` / `/gökhan` / `/roblox` — diğer',
       '`/ayar` — sohbet/seed kanalı ayarla (yönetici)',
       '`/roller` — reaction rol menüsü oluştur/yönet (yönetici)',
@@ -2895,7 +2444,7 @@ client.on("messageCreate", async (message) => {
       try {
         await redisSet("ping", { ts: Date.now() });
         const result = await redisGet("ping");
-        await message.reply(result ? `Redis bağlantısı OK ✅\n${balances.size} kullanıcı bakiyede, ${Object.keys(inventory).length} envanter kaydı` : "Redis set OK ama get null döndü ❌");
+        await message.reply(result ? `Redis bağlantısı OK ✅\n${Object.keys(inventory).length} envanter kaydı` : "Redis set OK ama get null döndü ❌");
       } catch (e) {
         await message.reply(`Redis hatası ❌: ${e.message}`);
       }
