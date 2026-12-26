@@ -3,3 +3,6 @@ node_modules
 economy.json
 inventory.json
 .claude/
+
+# skin görsel cache
+.skin-cache/

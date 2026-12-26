@@ -8,7 +8,7 @@ const { URL } = require("url");
 const { Client, GatewayIntentBits, Partials, ApplicationCommandOptionType, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits, ChannelType, AttachmentBuilder } = require("discord.js");
 const { joinVoiceChannel, createAudioPlayer, createAudioResource, AudioPlayerStatus, StreamType } = require("@discordjs/voice");
 const playdl = require("play-dl");
-const { createCanvas, registerFont } = require('canvas');
+const { createCanvas, registerFont, loadImage } = require('canvas');
 const GIFEncoder = require('gif-encoder-2');
 const ffmpegStatic = require('ffmpeg-static');
 const os = require('os');
@@ -523,6 +523,81 @@ function buildCaseReel(caseData, wonLabel, wonRarity) {
   return reel;
 }
 
+/* --- Skin görselleri ---------------------------------------------------
+   skin-images.json: skin adı → Steam CDN URL (194 skinin 173'ü kapsanıyor).
+   İlk kullanımda indirilir, küçültülüp diske yazılır; sonraki açılışlarda
+   diskten okunur. Görsel yoksa kart yazıyla çizilir, akış bozulmaz.      */
+const SKIN_IMAGE_URLS = (() => {
+  try { return require('./skin-images.json'); }
+  catch { console.log('[KASA] skin-images.json yok, kartlar yazıyla çizilecek'); return {}; }
+})();
+
+const SKIN_CACHE_DIR = require('path').join(__dirname, '.skin-cache');
+const SKIN_IMG_W = 208;              // bellekte tutulan küçültülmüş genişlik
+const skinImages = new Map();        // skin adı → Canvas | null (null = denendi, yok)
+
+function skinCacheFile(name) {
+  const safe = name.replace(/[^A-Za-z0-9]+/g, '_').slice(0, 80);
+  return require('path').join(SKIN_CACHE_DIR, `${safe}.png`);
+}
+
+// Tam boy görseli kart boyutuna küçült — 194 skini tam boy tutmak ~140 MB eder
+function downscaleSkin(img) {
+  const h = Math.max(1, Math.round(SKIN_IMG_W * img.height / img.width));
+  const c = createCanvas(SKIN_IMG_W, h);
+  c.getContext('2d').drawImage(img, 0, 0, SKIN_IMG_W, h);
+  return c;
+}
+
+async function loadSkinImage(name) {
+  if (skinImages.has(name)) return skinImages.get(name);
+
+  const file = skinCacheFile(name);
+  if (fs.existsSync(file)) {
+    try {
+      const img = await loadImage(file);
+      const c = downscaleSkin(img);
+      skinImages.set(name, c);
+      return c;
+    } catch { /* bozuk cache: yeniden indir */ }
+  }
+
+  const url = SKIN_IMAGE_URLS[name];
+  if (!url) { skinImages.set(name, null); return null; }
+
+  try {
+    const r = await fetchWithTimeout(url, {}, 15000);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const buf = Buffer.from(await r.arrayBuffer());
+    const img = await loadImage(buf);
+    const c = downscaleSkin(img);
+    try {
+      fs.mkdirSync(SKIN_CACHE_DIR, { recursive: true });
+      fs.writeFileSync(file, c.toBuffer('image/png'));
+    } catch (e) { console.log(`[KASA] cache yazılamadı: ${e.message}`); }
+    skinImages.set(name, c);
+    return c;
+  } catch (e) {
+    console.log(`[KASA] görsel alınamadı (${name}): ${e.message}`);
+    skinImages.set(name, null);   // tekrar tekrar denemeyi önle
+    return null;
+  }
+}
+
+// Bir kasanın tüm skinlerini önceden yükle (ilk açılışta birkaç saniye sürer)
+async function preloadCaseImages(caseData) {
+  const names = new Set();
+  for (const arr of Object.values(caseData.skins)) for (const s of arr) names.add(s);
+  const todo = [...names].filter(n => !skinImages.has(n));
+  if (!todo.length) return;
+  const CONCURRENCY = 6;
+  for (let i = 0; i < todo.length; i += CONCURRENCY) {
+    await Promise.all(todo.slice(i, i + CONCURRENCY).map(n => loadSkinImage(n)));
+  }
+  const ok = [...names].filter(n => skinImages.get(n)).length;
+  console.log(`[KASA] ${caseData.name}: ${ok}/${names.size} görsel hazır`);
+}
+
 // Uzun skin adını kutuya sığdır: "AK-47 | Ice Coaled" → ["AK-47", "Ice Coaled"]
 function caseCardLines(label) {
   const parts = label.split('|').map(s => s.trim());
@@ -583,15 +658,26 @@ function drawCaseFrame(ctx, reel, scrollX, W, H, settled) {
     ctx.lineWidth = isWinner ? 3 : 1;
     ctx.strokeRect(x + 0.5, cardY + 0.5, CASE_CARD_W - 1, cardH - 1);
 
+    // Skin görseli (varsa); yoksa isim kartın ortasına yazılır
+    const sprite = skinImages.get(item.label) || null;
+    if (sprite) {
+      const iw = CASE_CARD_W - 14;
+      const ih = Math.round(iw * sprite.height / sprite.width);
+      ctx.drawImage(sprite, x + 7, cardY + 14, iw, ih);
+    }
+
     // İsim
     const lines = caseCardLines(item.label);
     ctx.fillStyle = isWinner ? '#ffffff' : '#c8cdd4';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const startY = cardY + cardH / 2 - (lines.length - 1) * 11;
+    const startY = sprite
+      ? cardY + cardH - 46                                  // görsel varsa alta
+      : cardY + cardH / 2 - (lines.length - 1) * 11;        // yoksa ortaya
+    const lineGap = sprite ? 15 : 22;
     lines.forEach((ln, k) => {
       ctx.font = `${k === 0 ? 'bold ' : ''}13px sans-serif`;
-      ctx.fillText(ln, x + CASE_CARD_W / 2, startY + k * 22);
+      ctx.fillText(ln, x + CASE_CARD_W / 2, startY + k * lineGap);
     });
   }
 
@@ -1853,6 +1939,10 @@ client.on('interactionCreate', async (interaction) => {
     const caseData = CASES[key];
     if (!caseData) { await interaction.reply('Bilinmeyen kasa.'); return; }
     await interaction.deferReply();
+
+    // Bu kasa ilk kez açılıyorsa görselleri indir; sonrakiler cache'ten gelir
+    try { await preloadCaseImages(caseData); }
+    catch (e) { console.log('[KASA] görsel ön-yükleme hatası:', e.message); }
 
     const rarity = rollRarity();
     const skinPool = caseData.skins[rarity];
